@@ -48,7 +48,7 @@ export const VibrantButton: React.FC<VibrantButtonProps> = ({
                 onPress={onPress}
                 onPressIn={() => !disabled && setIsPressed(true)}
                 onPressOut={() => !disabled && setIsPressed(false)}
-                disabled={disabled}
+                disabled={disabled || loading}
                 style={[
                     styles.skeuoWrapper,
                     { borderRadius: customRadius as number },
@@ -116,7 +116,7 @@ export const VibrantButton: React.FC<VibrantButtonProps> = ({
         style
     ];
 
-    const finalTextColor = isOutline ? colors.primary : (disabled ? colors.textSecondary : colors.text);
+    const finalTextColor = disabled ? colors.textSecondary : isOutline ? colors.primary : isDark ? '#101321' : '#FFFFFF';
 
     return (
         <Pressable

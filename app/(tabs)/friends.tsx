@@ -169,8 +169,8 @@ export default function FriendsScreen() {
                             onPress: () => {
                                 const digitsOnly = input.replace(/\D/g, '');
                                 const phone = digitsOnly.length >= 10 ? normalizePhoneNumber(input) : undefined;
-                                addFriend(foundUser.full_name || input, foundUser.id, phone);
-                                setInputValue('');
+                                addFriend(foundUser.full_name || input, foundUser.id, phone).then(() => setInputValue('')).catch(error =>
+                                    Alert.alert('Could not add friend', error.message));
                             }
                         }
                     ]
@@ -187,8 +187,8 @@ export default function FriendsScreen() {
                             onPress: () => {
                                 const digitsOnly = input.replace(/\D/g, '');
                                 const phone = digitsOnly.length >= 10 ? normalizePhoneNumber(input) : undefined;
-                                addFriend(input, undefined, phone);
-                                setInputValue('');
+                                addFriend(input, undefined, phone).then(() => setInputValue('')).catch(error =>
+                                    Alert.alert('Could not add friend', error.message));
                             }
                         }
                     ]
@@ -240,7 +240,7 @@ export default function FriendsScreen() {
                 }
 
                 // Link them!
-                addFriend(contactName, matchedUser.id, normalizedNumber);
+                await addFriend(contactName, matchedUser.id, normalizedNumber);
                 setInputValue('');
                 Alert.alert("User Found!", `${contactName} was found as a registered Splitty user and added!`);
             } else {
@@ -256,7 +256,7 @@ export default function FriendsScreen() {
                     return;
                 }
 
-                addFriend(contactName, undefined, normalizedNumber);
+                await addFriend(contactName, undefined, normalizedNumber);
                 setInputValue('');
                 Alert.alert("Added Local Friend", `${contactName} doesn't seem to be verified on Splitty. Added as a local friend.`);
             }
@@ -310,11 +310,12 @@ export default function FriendsScreen() {
                 {
                     text: "Yes, Settle Up",
                     style: "default",
-                    onPress: () => {
-                        if (isUserOwed) {
-                            settleUp(friend.id, 'self', amount);
-                        } else {
-                            settleUp('self', friend.id, amount);
+                    onPress: async () => {
+                        try {
+                            if (isUserOwed) await settleUp(friend.id, 'self', amount);
+                            else await settleUp('self', friend.id, amount);
+                        } catch (error) {
+                            Alert.alert('Settlement failed', String(error));
                         }
                     }
                 }

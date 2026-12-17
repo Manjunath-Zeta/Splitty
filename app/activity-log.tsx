@@ -1,3 +1,4 @@
+import { ScreenHeader } from '../components/ScreenHeader';
 import React, { useEffect, useState } from 'react';
 import {
     View,
@@ -11,8 +12,7 @@ import {
 } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { ArrowLeft, Clock, Activity, Users } from 'lucide-react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Clock, Activity, Users } from 'lucide-react-native';
 import { useSplittyStore, ActivityLog } from '../store/useSplittyStore';
 import { GlassCard } from '../components/GlassCard';
 import { EmptyState } from '../components/EmptyState';
@@ -27,7 +27,6 @@ export default function ActivityLogScreen() {
     const fetchData = useSplittyStore(s => s.fetchData);
     const formatCurrency = useSplittyStore(s => s.formatCurrency);
     const designPreference = useSplittyStore(s => s.designPreference);
-    const insets = useSafeAreaInsets();
     const router = useRouter();
     const [refreshing, setRefreshing] = useState(false);
 
@@ -191,29 +190,7 @@ export default function ActivityLogScreen() {
             <StatusBar style={isDark ? 'light' : 'dark'} />
 
             {/* Header */}
-            <View style={[styles.header, { paddingTop: insets.top + (isSkeuomorphic ? 10 : 0) }]}>
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                            <Pressable
-                                onPress={() => router.back()}
-                                style={[styles.backButton, { backgroundColor: skeuo.background }]}
-                            >
-                                <ArrowLeft size={24} color={colors.text} />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                    <Pressable
-                        onPress={() => router.back()}
-                        style={[styles.backButton, { backgroundColor: colors.surface }]}
-                    >
-                        <ArrowLeft size={24} color={colors.text} />
-                    </Pressable>
-                )}
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Activity Log</Text>
-                <View style={{ width: 40 }} />
-            </View>
+            <ScreenHeader title="Activity Log" />
 
             <FlatList
                 data={filteredActivities}
@@ -238,25 +215,6 @@ export default function ActivityLogScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-    },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingBottom: 20,
-        zIndex: 10,
-    },
-    backButton: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: {
-        fontSize: 20,
-        fontWeight: '700',
     },
     listContent: {
         padding: 20,
@@ -330,10 +288,4 @@ const styles = StyleSheet.create({
     skeuoCardInner: {
         borderRadius: 24,
     },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
-    }
 });

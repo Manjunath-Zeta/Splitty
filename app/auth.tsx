@@ -1,3 +1,4 @@
+import { openPublicPage, privacyUrl, termsUrl } from '../lib/publicPages';
 import React, { useState } from 'react';
 import {
     View,
@@ -7,12 +8,14 @@ import {
     Platform,
     ScrollView,
     KeyboardAvoidingView,
-    Dimensions,
+    Pressable,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { redirectUri, finishGoogleLogin } from '../lib/googleLogin';
+import { Image } from 'expo-image';
+import { useReducedMotion } from 'react-native-reanimated';
 import * as WebBrowser from 'expo-web-browser';
 import * as AppleAuthentication from 'expo-apple-authentication';
-import * as Linking from 'expo-linking';
+import type { Session } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { normalizePhoneNumber } from '../lib/utils';
 import { supabase } from '../lib/supabase';
@@ -24,116 +27,57 @@ import { Apple } from 'lucide-react-native';
 
 WebBrowser.maybeCompleteAuthSession();
 
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+const loginMascot = Platform.OS === 'android'
+    ? require('../assets/login-piggy.gif')
+    : require('../assets/login-piggy.png');
+const loginMascotPoster = require('../assets/login-piggy-poster.png');
 
 export default function AuthScreen() {
+    const reduceMotion = useReducedMotion();
     const colors = useSplittyStore(s => s.colors);
     const appearance = useSplittyStore(s => s.appearance);
-    const setSession = useSplittyStore(s => s.setSession);
-    const router = useRouter();
+
     const [loading, setLoading] = useState(false);
     const [phoneNumber, setPhoneNumber] = useState('');
 
     const isValidPhone = phoneNumber.replace(/\D/g, '').length >= 10;
 
+    const syncPhone = async (session: Session) => {
+        const id = session.user.id;
+        // Never replace the verified account's existing contact on re-login.
+        const { error } = await supabase.from('profiles')
+            .update({ phone: normalizePhoneNumber(phoneNumber) })
+            .eq('id', id).or('phone.is.null,phone.eq.""');
+        if (error) throw error;
+        if (useSplittyStore.getState().session?.user.id === id)
+            await useSplittyStore.getState().fetchData();
+    };
+
     const handleGoogleSignIn = async () => {
-        if (!isValidPhone) {
-            Alert.alert("Phone Required", "Please enter a valid 10-digit phone number first.");
-            return;
-        }
+        if (loading || !isValidPhone) return;
         setLoading(true);
         try {
-            await AsyncStorage.setItem('pending_phone_number', normalizePhoneNumber(phoneNumber));
             const isWeb = Platform.OS === 'web';
-            // Use Linking so it works in Expo Go, Dev Client, or Prod automatically
-            const redirectUri = isWeb ? window.location.origin : Linking.createURL('');
-            
-            console.log('Redirect URI generated:', redirectUri);
-
+            if (isWeb) await AsyncStorage.setItem('pending_phone_number', normalizePhoneNumber(phoneNumber));
             const { data, error } = await supabase.auth.signInWithOAuth({
                 provider: 'google',
-                options: { redirectTo: redirectUri, skipBrowserRedirect: !isWeb },
-            });
-
-            if (error) throw error;
-
-            if (!isWeb && data.url) {
-                const res = await WebBrowser.openAuthSessionAsync(data.url, redirectUri);
-                if (res.type === 'success' && res.url) {
-                    console.log('Auth: Received Redirect URL:', res.url);
-                    
-                    // Manually parse fragment or query string for maximum compatibility
-                    const extractParams = (url: string) => {
-                        const params: Record<string, string> = {};
-                        // Look for anything after # or ?
-                        const parts = url.split(/[#?]/);
-                        if (parts.length > 1) {
-                            parts.slice(1).join('&').split('&').forEach(part => {
-                                const [key, value] = part.split('=');
-                                if (key && value) params[key] = decodeURIComponent(value);
-                            });
-                        }
-                        return params;
-                    };
-
-                    const params = extractParams(res.url);
-                    console.log('Auth: Manually Extracted Params:', Object.keys(params));
-                    
-                    const code = params.code;
-                    const access_token = params.access_token;
-                    const refresh_token = params.refresh_token;
-
-                    if (code) {
-                        console.log('Auth: Exchanging code for session...');
-                        const { data: sessionData, error } = await supabase.auth.exchangeCodeForSession(String(code));
-                        if (!error && sessionData.session) {
-                            console.log('Auth: Code exchange successful.');
-                            setSession(sessionData.session);
-                            console.log('Auth: Redirecting to /(tabs) in 100ms...');
-                            setTimeout(() => router.replace('/(tabs)'), 100);
-                        } else if (error) {
-                            console.error('Auth: Code exchange failed:', error.message);
-                        }
-                    } else if (access_token && refresh_token) {
-                        console.log('Auth: Setting session from tokens...');
-                        
-                        // Race condition protection: start a 2s timeout that forces redirect if session IS set
-                        const timeoutId = setTimeout(() => {
-                            supabase.auth.getSession().then(({ data: { session: currentSession } }: any) => {
-                                if (currentSession) {
-                                    console.log('Auth: [TIMEOUT FALLBACK] Session exists, forcing redirect!');
-                                    setSession(currentSession);
-                                    router.replace('/(tabs)');
-                                }
-                            });
-                        }, 2000);
-
-                        const { data: sessionData, error } = await supabase.auth.setSession({ 
-                            access_token: String(access_token), 
-                            refresh_token: String(refresh_token) 
-                        });
-                        
-                        clearTimeout(timeoutId);
-
-                        if (!error && sessionData.session) {
-                            console.log('Auth: Token session established!');
-                            setSession(sessionData.session);
-                            console.log('Auth: Redirecting to /(tabs) now...');
-                            router.replace('/(tabs)');
-                        } else if (error) {
-                            console.error('Auth: Token session failed:', error.message);
-                        } else {
-                            console.warn('Auth: setSession returned no session but no error.');
-                        }
-                    } else {
-                        console.warn('Auth: No valid tokens found in redirect URL.');
-                    }
-                } else {
-                    console.log('Auth: WebBrowser session type:', res.type);
+                options: {
+                    redirectTo: isWeb ? window.location.origin : redirectUri,
+                    skipBrowserRedirect: !isWeb,
+                    queryParams: { prompt: 'select_account' }
                 }
-            }
-        } catch (error: any) {
-            Alert.alert('Google Error', error.message);
+            });
+            if (error) throw error;
+            if (isWeb) return;
+            if (!data?.url) throw new Error('Unable to start Google sign-in.');
+            const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUri);
+            if (result.type === 'cancel') return;
+            if (result.type !== 'success') throw new Error('The browser closed before sign-in finished.');
+            const session = await finishGoogleLogin(result.url, code => supabase.auth.exchangeCodeForSession(code));
+            // RootLayout handles routing immediately on SIGNED_IN.
+            void syncPhone(session).catch(() => Alert.alert('Signed in', 'Check your phone number under Settings → Edit.'));
+        } catch (error) {
+            Alert.alert('Google sign-in', error instanceof Error ? error.message : 'Please try signing in again.');
         } finally {
             setLoading(false);
         }
@@ -146,7 +90,6 @@ export default function AuthScreen() {
         }
         setLoading(true);
         try {
-            await AsyncStorage.setItem('pending_phone_number', normalizePhoneNumber(phoneNumber));
             const credential = await AppleAuthentication.signInAsync({
                 requestedScopes: [
                     AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
@@ -159,7 +102,7 @@ export default function AuthScreen() {
                     ? `${credential.fullName.givenName || ''} ${credential.fullName.familyName || ''}`.trim()
                     : null;
 
-                const { error } = await supabase.auth.signInWithIdToken({
+                const { data, error } = await supabase.auth.signInWithIdToken({
                     provider: 'apple',
                     token: credential.identityToken,
                     options: {
@@ -170,6 +113,7 @@ export default function AuthScreen() {
                 });
                 
                 if (error) throw error;
+                if (data?.session) void syncPhone(data.session).catch(() => Alert.alert('Signed in', 'Check your phone number under Settings → Edit.'));
             } else {
                 throw new Error('No identityToken returned from Apple.');
             }
@@ -192,7 +136,13 @@ export default function AuthScreen() {
                     contentContainerStyle={styles.scrollContent}
                     keyboardShouldPersistTaps="handled"
                 >
-                    <View style={[styles.card, { backgroundColor: appearance === 'dark' ? '#1E293B' : '#FFFFFF' }]}>
+                    <View style={[styles.card, { backgroundColor: colors.surface }]}>
+                        <Image
+                            source={reduceMotion ? loginMascotPoster : loginMascot}
+                            style={styles.mascot}
+                            contentFit="contain"
+                            accessible={false}
+                        />
                         <Text style={[styles.title, { color: colors.text }]}>Welcome to Splitty</Text>
                         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
                             Sign in to start splitting expenses with friends effortlessly.
@@ -212,7 +162,7 @@ export default function AuthScreen() {
                             {Platform.OS === 'ios' && (
                                 <View 
                                     style={{ marginBottom: 16, opacity: isValidPhone ? 1 : 0.5 }} 
-                                    pointerEvents={isValidPhone ? 'auto' : 'none'}
+                                    pointerEvents={isValidPhone && !loading ? 'auto' : 'none'}
                                 >
                                     <AppleAuthentication.AppleAuthenticationButton
                                         buttonType={AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN}
@@ -225,7 +175,7 @@ export default function AuthScreen() {
                             )}
 
                             <VibrantButton 
-                                title="Sign in with Google" 
+                                title={loading ? "Signing in…" : "Sign in with Google"}
                                 onPress={handleGoogleSignIn} 
                                 variant="outline"
                                 style={{ 
@@ -245,9 +195,23 @@ export default function AuthScreen() {
                             />
                         </View>
 
-                        <Text style={styles.footerText}>
-                            By continuing, you agree to our Terms of Service and Privacy Policy.
-                        </Text>
+                        {(termsUrl || privacyUrl) && (
+                            <View style={styles.footer}>
+                                {[
+                                    { label: 'Terms of Service', url: termsUrl },
+                                    { label: 'Privacy Policy', url: privacyUrl },
+                                ].map(({ label, url }) => url && (
+                                    <Pressable
+                                        key={label}
+                                        accessibilityRole="link"
+                                        onPress={() => void openPublicPage(url)}
+                                        style={styles.footerLink}
+                                    >
+                                        <Text style={[styles.footerLabel, { color: colors.textSecondary }]}>{label}</Text>
+                                    </Pressable>
+                                ))}
+                            </View>
+                        )}
                     </View>
                 </ScrollView>
             </KeyboardAvoidingView>
@@ -274,6 +238,7 @@ const styles = StyleSheet.create({
         shadowRadius: 12,
         elevation: 8,
     },
+    mascot: { width: 150, height: 150, alignSelf: 'center', marginBottom: 8 },
     title: {
         fontSize: 32,
         fontWeight: 'bold',
@@ -283,17 +248,14 @@ const styles = StyleSheet.create({
     subtitle: {
         fontSize: 16,
         textAlign: 'center',
-        marginBottom: 40,
+        marginBottom: 26,
         lineHeight: 24,
     },
     buttonContainer: {
         width: '100%',
         marginBottom: 32,
     },
-    footerText: {
-        fontSize: 12,
-        textAlign: 'center',
-        color: '#64748B',
-        lineHeight: 18,
-    }
+    footer: { flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', columnGap: 16 },
+    footerLink: { minHeight: 44, justifyContent: 'center', paddingVertical: 8 },
+    footerLabel: { fontSize: 13, textDecorationLine: 'underline' },
 });

@@ -1,3 +1,5 @@
+import { personalExpenseShare } from '../lib/expenseMath';
+import { ScreenHeader } from '../components/ScreenHeader';
 import React from 'react';
 import {
     View,
@@ -7,17 +9,16 @@ import {
     Dimensions,
     Pressable
 } from 'react-native';
-import { useRouter, Stack } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useSplittyStore } from '../store/useSplittyStore';
 import { Skeuomorphic } from '../constants/Colors';
 import { GlassCard } from '../components/GlassCard';
-import { ArrowLeft, ArrowUpRight, ArrowDownLeft } from 'lucide-react-native';
+import { ArrowUpRight, ArrowDownLeft } from 'lucide-react-native';
 import { PieChart, BarChart } from 'react-native-gifted-charts';
 import { getCategoryById } from '../constants/Categories';
 import { LinearGradient } from 'expo-linear-gradient';
 
 export default function AnalyticsScreen() {
-    const router = useRouter();
     const expenses = useSplittyStore(s => s.expenses);
     const categories = useSplittyStore(s => s.categories);
     const getCategoryById = useSplittyStore(s => s.getCategoryById);
@@ -37,8 +38,10 @@ export default function AnalyticsScreen() {
     // 1. Spending by Category (Pie Chart)
     const categorySpending: Record<string, number> = {};
     expenses.forEach(e => {
-        if (e.isSettlement) return;
-        categorySpending[e.category] = (categorySpending[e.category] || 0) + e.amount;
+        const share = personalExpenseShare(e);
+        if (share <= 0) return;
+        const { id } = getCategoryById(e.category);
+        categorySpending[id] = (categorySpending[id] || 0) + share;
     });
 
     const pieData = Object.entries(categorySpending).map(([catId, amount]) => {
@@ -68,7 +71,7 @@ export default function AnalyticsScreen() {
         const d = new Date(e.date);
         const key = `${d.getFullYear()}-${d.getMonth()}`;
         if (monthlySpending[key] !== undefined) {
-            monthlySpending[key] += e.amount;
+            monthlySpending[key] += personalExpenseShare(e);
         }
     });
 
@@ -90,7 +93,8 @@ export default function AnalyticsScreen() {
     const friendSpending: Record<string, number> = {};
     expenses.forEach(e => {
         if (e.isSettlement) return;
-        if (e.splitType === 'unequal' && e.splitDetails) {
+        if (e.splitDetails && Object.keys(e.splitDetails).length) {
+            if (!Object.prototype.hasOwnProperty.call(e.splitDetails, 'self')) return;
             Object.entries(e.splitDetails).forEach(([id, amount]) => {
                 if (id !== 'self') {
                     friendSpending[id] = (friendSpending[id] || 0) + amount;
@@ -104,20 +108,22 @@ export default function AnalyticsScreen() {
         }
     });
 
+    const totalFriendShares = Object.values(friendSpending).reduce((sum, share) => sum + share, 0);
     const friendSpendData = Object.entries(friendSpending).map(([id, amount]) => {
         const friend = friends.find(f => f.id === id);
         return {
             name: friend?.name || unknownFriendNames[id] || 'Unknown',
             amount: amount,
-            percentage: totalSpent > 0 ? (amount / totalSpent) * 100 : 0
+            percentage: totalFriendShares > 0 ? (amount / totalFriendShares) * 100 : 0
         };
     }).sort((a, b) => b.amount - a.amount).slice(0, 5); // Top 5
 
     // 4. Group-wise spending
     const groupSpending: Record<string, number> = {};
     expenses.forEach(e => {
-        if (e.isSettlement || !e.groupId) return;
-        groupSpending[e.groupId] = (groupSpending[e.groupId] || 0) + e.amount;
+        const share = personalExpenseShare(e);
+        if (!e.groupId || share <= 0) return;
+        groupSpending[e.groupId] = (groupSpending[e.groupId] || 0) + share;
     });
 
     const groupSpendData = Object.entries(groupSpending).map(([id, amount]) => {
@@ -131,23 +137,7 @@ export default function AnalyticsScreen() {
     return (
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
-            <View style={styles.header}>
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                            <Pressable onPress={() => router.back()} style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]}>
-                                <ArrowLeft size={24} color={colors.text} />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                    <Pressable onPress={() => router.back()} style={styles.backButton}>
-                        <ArrowLeft size={24} color={colors.text} />
-                    </Pressable>
-                )}
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Analytics</Text>
-                <View style={{ width: 44 }} />
-            </View>
+            <ScreenHeader title="Analytics" />
 
             <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
                 {/* Overview Cards */}
@@ -431,27 +421,6 @@ const styles = StyleSheet.create({
     safeArea: {
         flex: 1,
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 16,
-    },
-    backButton: {
-        padding: 4,
-    },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: {
-        fontSize: 18,
-        fontWeight: '700',
-    },
     container: {
         padding: 20,
         paddingTop: 0,
@@ -532,12 +501,6 @@ const styles = StyleSheet.create({
         borderRadius: 5,
         marginRight: 10,
         marginTop: -16,
-    },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
     },
     skeuoCardOuter: {
         borderRadius: 24,

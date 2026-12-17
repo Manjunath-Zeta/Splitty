@@ -1,14 +1,16 @@
+import { useMonthSummary } from '../../lib/useMonthSummary';
 import React, { useState, useMemo } from 'react';
 import {
     View, Text, StyleSheet, ScrollView,
-    Pressable, FlatList, Dimensions, Platform
+    Pressable
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, ChevronRight, BarChart2 } from 'lucide-react-native';
 import { useSplittyStore } from '../../store/useSplittyStore';
+import { BudgetBreakdown } from '../../components/BudgetBreakdown';
 import { CategoryIcon } from '../../components/CategoryIcon';
-import { Skeuomorphic } from '../../constants/Colors';
+import { Skeuomorphic, type ThemeColors } from '../../constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import Animated, {
@@ -17,8 +19,6 @@ import Animated, {
 import Svg, { Circle } from 'react-native-svg';
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
-
-const { width: SCREEN_W } = Dimensions.get('window');
 
 // ─── Mini Ring Chart for category tiles ──────────────────────────────────────
 const RingChart = ({
@@ -59,72 +59,52 @@ const RingChart = ({
 };
 
 // ─── Category Tile ────────────────────────────────────────────────────────────
-const CategoryTile = ({
-    item, index, monthKey, colors, isDarkMode
-}: {
-    item: any; index: number; monthKey: string; colors: any; isDarkMode: boolean;
-}) => {
+type BudgetCategoryRow = {
+    categoryId: string;
+    spent: number;
+    limit: number;
+    percentage: number;
+};
+
+function CategoryRow({ item, index, monthKey, colors }: {
+    item: BudgetCategoryRow;
+    index: number;
+    monthKey: string;
+    colors: ThemeColors;
+}) {
     const router = useRouter();
-    const getCategoryById = useSplittyStore(s => s.getCategoryById);
-    const designPreference = useSplittyStore(s => s.designPreference);
-    const catData = getCategoryById(item.categoryId);
-    const isOver = item.percentage >= 100;
-    const isWarning = item.percentage >= 85 && !isOver;
-    const ringColor = isOver ? colors.error : isWarning ? '#F59E0B' : catData.color;
-    const ringBgColor = isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)';
-
-    const isSkeuomorphic = designPreference === 'skeuomorphic';
-    const skeuo = isDarkMode ? Skeuomorphic.dark : Skeuomorphic.light;
-
-    if (isSkeuomorphic) {
-        return (
-            <Pressable
-                style={({ pressed }) => [[styles.skeuoTileWrapper, skeuo.outset.light], { opacity: pressed ? 0.75 : 1 }]}
-                onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    router.push(`/budget-category/${monthKey}/${item.categoryId}`);
-                }}
-            >
-                <View style={[styles.skeuoTileInner, skeuo.outset.dark]}>
-                    <LinearGradient
-                        colors={skeuo.surfaceGradient}
-                        style={styles.skeuoTileGradient}
-                        start={{ x: 0, y: 0 }}
-                        end={{ x: 1, y: 1 }}
-                    >
-                        <View style={styles.ringWrapper}>
-                            <RingChart percentage={item.percentage} color={ringColor} ringBgColor={ringBgColor} index={index} />
-                            <View style={styles.ringIconOverlay}>
-                                <CategoryIcon name={catData.icon} size={22} color={ringColor} />
-                            </View>
-                        </View>
-                        <Text style={[styles.tileName, { color: colors.text }]} numberOfLines={1}>{catData.label}</Text>
-                        <Text style={[styles.tilePercent, { color: ringColor }]}>{item.percentage}%</Text>
-                    </LinearGradient>
-                </View>
-            </Pressable>
-        );
-    }
+    const category = useSplittyStore(s => s.getCategoryById)(item.categoryId);
+    const formatCurrency = useSplittyStore(s => s.formatCurrency);
+    const currency = useSplittyStore(s => s.getCurrencySymbol());
+    const formattedLimit = Number.isInteger(item.limit) ? currency + item.limit.toLocaleString() : formatCurrency(item.limit);
+    const progressColor = item.limit > 0 && item.spent > item.limit ? colors.error : category.color;
 
     return (
         <Pressable
-            style={({ pressed }) => [[styles.categoryTile, { backgroundColor: colors.surface, borderColor: colors.border }], { opacity: pressed ? 0.75 : 1 }]}
-            onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                router.push(`/budget-category/${monthKey}/${item.categoryId}`);
-            }}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+                styles.categoryRow,
+                { backgroundColor: colors.surface, borderColor: colors.border, opacity: pressed ? 0.75 : 1 }
+            ]}
+            onPress={() => router.push(`/budget-category/${monthKey}/${item.categoryId}`)}
         >
             <View style={styles.ringWrapper}>
-                <RingChart percentage={item.percentage} color={ringColor} ringBgColor={ringBgColor} index={index} />
+                <RingChart percentage={item.percentage} color={progressColor} ringBgColor={colors.border} size={42} strokeWidth={4} index={index} />
                 <View style={styles.ringIconOverlay}>
-                    <CategoryIcon name={catData.icon} size={22} color={ringColor} />
+                    <CategoryIcon name={category.icon} size={17} color={category.color} />
                 </View>
             </View>
-            <Text style={[styles.tileName, { color: colors.text }]} numberOfLines={1}>{catData.label}</Text>
-            <Text style={[styles.tilePercent, { color: ringColor }]}>{item.percentage}% spent</Text>
+            <View style={styles.categoryMeta}>
+                <Text style={[styles.categoryName, { color: colors.text }]}>{category.label}</Text>
+                <Text style={[styles.categoryCaption, { color: colors.textSecondary }]}>
+                    {item.limit > 0 ? `of ${formattedLimit} budgeted` : 'No budget set'}
+                </Text>
+            </View>
+            <Text style={[styles.categoryAmount, { color: progressColor }]}>{formatCurrency(item.spent)}</Text>
+            <ChevronRight size={16} color={colors.textSecondary} />
         </Pressable>
     );
-};
+}
 
 // ─── Transaction Row ──────────────────────────────────────────────────────────
 const TransactionRow = ({ expense, colors, isDarkMode }: { expense: any; colors: any; isDarkMode: boolean }) => {
@@ -133,7 +113,7 @@ const TransactionRow = ({ expense, colors, isDarkMode }: { expense: any; colors:
     const catData = getCategoryById(expense.category);
 
     let myShare = 0;
-    if (expense.splitType === 'unequal' && expense.splitDetails) {
+    if (expense.splitDetails && Object.keys(expense.splitDetails).length) {
         myShare = expense.splitDetails['self'] || 0;
     } else {
         const totalPeople = (expense.splitWith?.length || 0) + 1;
@@ -170,16 +150,12 @@ export default function BudgetsScreen() {
     const insets = useSafeAreaInsets();
     const colors = useSplittyStore(s => s.colors);
     const isDarkMode = useSplittyStore(s => s.isDarkMode);
-    const budgets = useSplittyStore(s => s.budgets);
-    const expenses = useSplittyStore(s => s.expenses);
-    const categories = useSplittyStore(s => s.categories);
     const formatCurrency = useSplittyStore(s => s.formatCurrency);
-    const getCategoryById = useSplittyStore(s => s.getCategoryById);
+    const currency = useSplittyStore(s => s.getCurrencySymbol());
     const categoryOrder = useSplittyStore(s => s.categoryOrder);
-    const hiddenBudgetCategories = useSplittyStore(s => s.hiddenBudgetCategories);
-    const isRolloverEnabled = useSplittyStore(s => s.isRolloverEnabled);
     const designPreference = useSplittyStore(s => s.designPreference);
     const [currentDate, setCurrentDate] = useState(new Date());
+    const [showBudgetChart, setShowBudgetChart] = useState(false);
 
     const monthKey = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
     const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
@@ -193,164 +169,24 @@ export default function BudgetsScreen() {
         setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
     };
 
-    // ── Spending calculation ────────────────────────────────────────────────
-    const { categorySpend, monthExpenses } = useMemo(() => {
-        const spend: Record<string, number> = {};
-        const startOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-        const endOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0, 23, 59, 59);
+    const { categories, resolve, hiddenBudgetCategories, budgetAmounts, categorySpend, monthExpenses, rolloverData, totalBudget, totalSpent } = useMonthSummary(currentDate, monthKey);
+    const formattedBudget = Number.isInteger(totalBudget) && totalBudget >= 0 ? currency + totalBudget.toLocaleString() : formatCurrency(totalBudget);
+    const balance = totalBudget - totalSpent;
+    const remaining = Math.abs(balance);
+    const balanceLabel = balance < 0 ? 'Over budget' : 'Remaining';
 
-        const filtered = expenses.filter(e => {
-            if (e.isSettlement) return false;
-            const resolvedCat = getCategoryById(e.category);
-            if (hiddenBudgetCategories.includes(resolvedCat.id)) return false;
-            const eDate = new Date(e.date);
-            return eDate >= startOfMonth && eDate <= endOfMonth;
-        });
-
-        filtered.forEach(e => {
-            let myShare = 0;
-            if (e.splitType === 'unequal' && e.splitDetails) {
-                myShare = e.splitDetails['self'] || 0;
-            } else {
-                const totalPeople = (e.splitWith?.length || 0) + 1;
-                myShare = e.amount / totalPeople;
-            }
-            if (myShare > 0) {
-                const resolvedCat = getCategoryById(e.category);
-                spend[resolvedCat.id] = (spend[resolvedCat.id] || 0) + myShare;
-            }
-        });
-
-        return { categorySpend: spend, monthExpenses: filtered };
-    }, [expenses, currentDate, hiddenBudgetCategories, getCategoryById]);
-
-    const currentBudget = useMemo(
-        () => budgets.find(b => b.month === monthKey),
-        [budgets, monthKey]
-    );
-
-    // ── Rollover ────────────────────────────────────────────────────────────
-    const rolloverData = useMemo(() => {
-        if (!isRolloverEnabled) return {};
-        const rolloverAmounts: Record<string, number> = {};
-        const currentMonthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-
-        budgets.forEach(b => {
-            const budgetDate = new Date(`${b.month}-01T00:00:00Z`);
-            if (budgetDate < currentMonthStart) {
-                const startOfThatMonth = new Date(budgetDate.getFullYear(), budgetDate.getMonth(), 1);
-                const endOfThatMonth = new Date(budgetDate.getFullYear(), budgetDate.getMonth() + 1, 0, 23, 59, 59);
-                const pastSpend: Record<string, number> = {};
-
-                expenses
-                    .filter(e => {
-                        if (e.isSettlement) return false;
-                        const eDate = new Date(e.date);
-                        return eDate >= startOfThatMonth && eDate <= endOfThatMonth;
-                    })
-                    .forEach(e => {
-                        let myShare = e.splitType === 'unequal' && e.splitDetails
-                            ? e.splitDetails['self'] || 0
-                            : e.amount / ((e.splitWith?.length || 0) + 1);
-                        if (myShare > 0) {
-                            const resolvedCat = getCategoryById(e.category);
-                            pastSpend[resolvedCat.id] = (pastSpend[resolvedCat.id] || 0) + myShare;
-                        }
-                    });
-
-                Object.entries(b.categories).forEach(([catId, budgetAmt]) => {
-                    const resolvedCatId = getCategoryById(catId).id;
-                    if (hiddenBudgetCategories.includes(resolvedCatId)) return;
-                    rolloverAmounts[resolvedCatId] = (rolloverAmounts[resolvedCatId] || 0) + (budgetAmt - (pastSpend[resolvedCatId] || 0));
-                });
-            }
-        });
-        return rolloverAmounts;
-    }, [budgets, expenses, currentDate, isRolloverEnabled, hiddenBudgetCategories, getCategoryById]);
-
-    // ── Totals ──────────────────────────────────────────────────────────────
-    const totalBudget = useMemo(() => {
-        let base = 0;
-        categories.forEach(cat => {
-            if (hiddenBudgetCategories.includes(cat.id)) return;
-
-            // Search currentBudget for any ID that resolves to this cat.id
-            let explicitAmt: number | undefined;
-            if (currentBudget) {
-                Object.entries(currentBudget.categories).forEach(([uid, amt]) => {
-                    if (getCategoryById(uid).id === cat.id) explicitAmt = amt;
-                });
-            }
-
-            const defaultAmt = cat.defaultBudget || 0;
-            base += explicitAmt !== undefined ? explicitAmt : defaultAmt;
-        });
-
-        const rolloverTotal = isRolloverEnabled
-            ? Object.entries(rolloverData).reduce((sum, [catId, val]) =>
-                hiddenBudgetCategories.includes(catId) ? sum : sum + val, 0)
-            : 0;
-        return base + rolloverTotal;
-    }, [currentBudget, categories, hiddenBudgetCategories, isRolloverEnabled, rolloverData, getCategoryById]);
-
-    const totalSpent = useMemo(
-        () => Object.values(categorySpend).reduce((s, v) => s + v, 0),
-        [categorySpend]
-    );
-    const remaining = Math.max(0, totalBudget - totalSpent);
-
-    // ── Active categories list ──────────────────────────────────────────────
     const activeCategories = useMemo(() => {
-        const catSet = new Set<string>();
-        Object.keys(categorySpend).forEach(c => { if (!hiddenBudgetCategories.includes(c)) catSet.add(c); });
-        if (currentBudget) {
-            Object.keys(currentBudget.categories).forEach(c => {
-                const rcId = getCategoryById(c).id;
-                if (!hiddenBudgetCategories.includes(rcId)) catSet.add(rcId);
-            });
-        }
-        if (isRolloverEnabled) {
-            Object.keys(rolloverData).forEach(c => { if (!hiddenBudgetCategories.includes(c)) catSet.add(c); });
-        }
-        categories.forEach(c => {
-            if (c.defaultBudget && c.defaultBudget > 0 && !hiddenBudgetCategories.includes(c.id)) catSet.add(c.id);
-        });
-
-        return Array.from(catSet).map(categoryId => {
-            const spent = categorySpend[categoryId] || 0;
-
-            // Handle potential multiple budget entries resolving to same category
-            let explicitAmt = 0;
-            let hasExplicit = false;
-            if (currentBudget) {
-                Object.entries(currentBudget.categories).forEach(([uid, amt]) => {
-                    if (getCategoryById(uid).id === categoryId) {
-                        explicitAmt = amt; // Taking last found or summing? Usually budget is per category, so we just take it.
-                        hasExplicit = true;
-                    }
-                });
-            }
-
-            const catDef = categories.find(c => c.id === categoryId)?.defaultBudget || 0;
-            const budgetAmt = hasExplicit ? explicitAmt : catDef;
-            const rolloverAmt = rolloverData[categoryId] || 0;
-            const totalBudgetAmt = Math.max(0, budgetAmt + rolloverAmt);
-            const percentage = totalBudgetAmt > 0
-                ? Math.min(Math.round((spent / totalBudgetAmt) * 100), 100)
-                : spent > 0 ? 100 : 0;
-            return { categoryId, spent, budget: budgetAmt, rollover: rolloverAmt, percentage, monthKey };
-        })
-            .sort((a, b) => {
-                if (categoryOrder?.length > 0) {
-                    const ia = categoryOrder.indexOf(a.categoryId);
-                    const ib = categoryOrder.indexOf(b.categoryId);
-                    if (ia !== -1 && ib !== -1) return ia - ib;
-                    if (ia !== -1) return -1;
-                    if (ib !== -1) return 1;
-                }
-                return b.spent - a.spent;
-            });
-    }, [categorySpend, currentBudget, categories, categoryOrder, hiddenBudgetCategories, isRolloverEnabled, rolloverData, getCategoryById]);
+        const rank = new Map([...new Set(categoryOrder.map(id => resolve(id).id))].map((id, index) => [id, index]));
+        return categories.flatMap(category => {
+            const categoryId = category.id;
+            if (hiddenBudgetCategories.has(categoryId)) return [];
+            const spent = categorySpend[categoryId] ?? 0;
+            const budget = budgetAmounts[categoryId] ?? category.defaultBudget ?? 0;
+            const limit = Math.max(0, budget + (rolloverData[categoryId] ?? 0));
+            if (spent === 0 && budget === 0 && limit === 0) return [];
+            return [{ categoryId, spent, limit, percentage: limit > 0 ? Math.min((spent / limit) * 100, 100) : 0 }];
+        }).sort((a, b) => (rank.get(a.categoryId) ?? Infinity) - (rank.get(b.categoryId) ?? Infinity) || b.spent - a.spent);
+    }, [categorySpend, budgetAmounts, categories, categoryOrder, hiddenBudgetCategories, rolloverData, resolve]);
 
     // ── Recent transactions (last 5) ────────────────────────────────────────
     const recentTransactions = useMemo(
@@ -360,8 +196,27 @@ export default function BudgetsScreen() {
         [monthExpenses]
     );
 
-    const hasBudget = totalBudget > 0;
-    const spentPct = hasBudget ? Math.min((totalSpent / totalBudget) * 100, 100) : 0;
+    const chartCategories = categories.filter(category => !hiddenBudgetCategories.has(category.id)).map(category => ({
+        id: category.id,
+        label: category.label,
+        color: category.color,
+        planned: Math.max(0, (budgetAmounts[category.id] ?? category.defaultBudget ?? 0) + (rolloverData[category.id] ?? 0)),
+        spent: categorySpend[category.id] ?? 0,
+    }));
+    const chartButton = (tactile: boolean) => (
+        <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Budget vs. spent"
+            accessibilityHint="Opens the monthly spending chart"
+            onPress={() => setShowBudgetChart(true)}
+            style={[styles.heroChartButton, tactile && { backgroundColor: colors.primary + '20' }]}
+        >
+            <BarChart2 color={tactile ? colors.primary : '#FFFFFF'} size={17} />
+            <Text style={[styles.heroChartLabel, { color: tactile ? colors.primary : '#FFFFFF' }]}>
+                Budget vs. spent
+            </Text>
+        </Pressable>
+    );
 
     return (
         <View style={[styles.safe, { backgroundColor: designPreference === 'skeuomorphic' ? (isDarkMode ? Skeuomorphic.dark.background : Skeuomorphic.light.background) : colors.background, paddingTop: insets.top }]}>
@@ -392,15 +247,13 @@ export default function BudgetsScreen() {
                             >
                                 <View style={styles.heroTop}>
                                     <Text style={[styles.heroLabel, { color: colors.textSecondary }]}>Total Budget</Text>
-                                    <View style={[styles.heroIconCircle, { backgroundColor: colors.primary + '20' }]}>
-                                        <BarChart2 color={colors.primary} size={18} />
-                                    </View>
+                                    {chartButton(true)}
                                 </View>
-                                <Text style={[styles.heroAmount, { color: colors.text }]}>{formatCurrency(totalBudget)}</Text>
+                                <Text style={[styles.heroAmount, { color: colors.text }]}>{formattedBudget}</Text>
 
                                 <View style={styles.heroSubRow}>
                                     <View style={styles.heroSubCard}>
-                                        <Text style={[styles.heroSubLabel, { color: colors.textSecondary }]}>MONTHLY SPENDING</Text>
+                                        <Text style={[styles.heroSubLabel, { color: colors.textSecondary }]}>Spent this month</Text>
                                         <View style={[styles.skeuoSubPill, (isDarkMode ? Skeuomorphic.dark.inset.dark : Skeuomorphic.light.inset.dark)]}>
                                             <View style={[styles.skeuoSubPillInner, (isDarkMode ? Skeuomorphic.dark.inset.light : Skeuomorphic.light.inset.light)]}>
                                                 <Text style={[styles.heroSubValue, { color: colors.primary }]}>{formatCurrency(totalSpent)}</Text>
@@ -408,7 +261,7 @@ export default function BudgetsScreen() {
                                         </View>
                                     </View>
                                     <View style={[styles.heroSubCard, { alignItems: 'flex-end' }]}>
-                                        <Text style={[styles.heroSubLabel, { color: colors.textSecondary }]}>SAVINGS</Text>
+                                        <Text style={[styles.heroSubLabel, { color: colors.textSecondary }]}>{balanceLabel}</Text>
                                         <View style={[styles.skeuoSubPill, (isDarkMode ? Skeuomorphic.dark.inset.dark : Skeuomorphic.light.inset.dark)]}>
                                             <View style={[styles.skeuoSubPillInner, (isDarkMode ? Skeuomorphic.dark.inset.light : Skeuomorphic.light.inset.light)]}>
                                                 <Text style={[styles.heroSubValue, { color: colors.text }]}>
@@ -425,26 +278,20 @@ export default function BudgetsScreen() {
                     <View style={[styles.heroCard, { backgroundColor: isDarkMode ? '#1E40AF' : colors.primary }]}>
                         <View style={styles.heroTop}>
                             <Text style={styles.heroLabel}>Total Budget</Text>
-                            <View style={styles.heroIconCircle}>
-                                <BarChart2 color="#FFFFFF" size={18} />
-                            </View>
+                            {chartButton(false)}
                         </View>
-                        <Text style={styles.heroAmount}>{formatCurrency(totalBudget)}</Text>
+                        <Text style={styles.heroAmount}>{formattedBudget}</Text>
 
-                        {/* Thin progress bar */}
-                        <View style={styles.heroProg}>
-                            <View style={[styles.heroProgFill, { width: `${spentPct}%` }]} />
-                        </View>
 
                         <View style={styles.heroSubRow}>
                             <View style={styles.heroSubCard}>
-                                <Text style={styles.heroSubLabel}>MONTHLY SPENDING</Text>
+                                <Text style={styles.heroSubLabel}>Spent this month</Text>
                                 <View style={styles.heroSubPill}>
                                     <Text style={styles.heroSubValue}>{formatCurrency(totalSpent)}</Text>
                                 </View>
                             </View>
                             <View style={[styles.heroSubCard, { alignItems: 'flex-end' }]}>
-                                <Text style={styles.heroSubLabel}>SAVINGS</Text>
+                                <Text style={styles.heroSubLabel}>{balanceLabel}</Text>
                                 <View style={[styles.heroSubPill, styles.heroSubPillRight]}>
                                     <Text style={styles.heroSubValue}>
                                         {formatCurrency(remaining)}
@@ -465,16 +312,11 @@ export default function BudgetsScreen() {
                     </View>
 
                     {activeCategories.length > 0 ? (
-                        <FlatList
-                            data={activeCategories}
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            keyExtractor={item => item.categoryId}
-                            contentContainerStyle={styles.tilesRow}
-                            renderItem={({ item, index }) => (
-                                <CategoryTile item={item} index={index} monthKey={monthKey} colors={colors} isDarkMode={isDarkMode} />
-                            )}
-                        />
+                        <View style={styles.categoryList}>
+                            {activeCategories.map((item, index) => (
+                                <CategoryRow key={item.categoryId} item={item} index={index} monthKey={monthKey} colors={colors} />
+                            ))}
+                        </View>
                     ) : (
                         <Pressable
                             style={[styles.emptyCategories, { backgroundColor: colors.surface, borderColor: colors.border }]}
@@ -527,6 +369,21 @@ export default function BudgetsScreen() {
 
                 <View style={{ height: 48 }} />
             </ScrollView>
+            <BudgetBreakdown
+                visible={showBudgetChart}
+                categories={chartCategories}
+                month={monthName}
+                colors={colors}
+                bottomInset={insets.bottom}
+                formatAmount={amount => Number.isInteger(amount) ? currency + amount.toLocaleString() : formatCurrency(amount)}
+                previousMonth={handlePrevMonth}
+                nextMonth={handleNextMonth}
+                close={() => setShowBudgetChart(false)}
+                openCategory={id => {
+                    setShowBudgetChart(false);
+                    router.push(`/budget-category/${monthKey}/${id}`);
+                }}
+            />
         </View>
     );
 }
@@ -550,17 +407,14 @@ const styles = StyleSheet.create({
         shadowColor: 'rgba(0,0,0,0.3)', shadowOffset: { width: 0, height: 8 },
         shadowOpacity: 0.3, shadowRadius: 15, elevation: 8,
     },
-    heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+    heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 6 },
     heroLabel: { fontSize: 13, color: 'rgba(255,255,255,0.85)', fontWeight: '500', letterSpacing: 0.3 },
-    heroIconCircle: {
-        width: 32, height: 32, borderRadius: 16,
-        backgroundColor: 'rgba(255,255,255,0.2)', justifyContent: 'center', alignItems: 'center',
+    heroChartButton: {
+        minHeight: 44, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 8, gap: 6,
+        backgroundColor: 'rgba(255,255,255,0.2)', flexDirection: 'row', alignItems: 'center', maxWidth: '100%',
     },
+    heroChartLabel: { flexShrink: 1, fontSize: 12, fontWeight: '700' },
     heroAmount: { fontSize: 44, fontWeight: '800', color: '#FFFFFF', letterSpacing: -0.5, marginBottom: 12 },
-    heroProg: {
-        height: 0, // Hidden for exactly matching the reference
-    },
-    heroProgFill: { height: 0 },
     heroSubRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 },
     heroSubCard: { flex: 1 },
     heroSubLabel: { fontSize: 11, color: 'rgba(255,255,255,0.7)', fontWeight: '700', letterSpacing: 0.8, marginBottom: 8, paddingLeft: 4 },
@@ -597,39 +451,20 @@ const styles = StyleSheet.create({
         paddingVertical: 12,
         paddingHorizontal: 16,
     },
-    skeuoTileWrapper: {
-        width: 108,
-        borderRadius: 24,
-    },
-    skeuoTileInner: {
-        borderRadius: 24,
-    },
-    skeuoTileGradient: {
-        borderRadius: 24,
-        padding: 14,
-        alignItems: 'center',
-    },
-
     // Section
     section: { marginBottom: 24 },
     sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
     sectionTitle: { fontSize: 20, fontWeight: '700' },
     sectionLink: { fontSize: 14, fontWeight: '600' },
 
-    // Category tiles
-    tilesRow: { paddingRight: 8, gap: 12 },
-    categoryTile: {
-        width: 108,
-        borderRadius: 24, padding: 14, alignItems: 'center',
-        borderWidth: 1,
-    },
-    ringWrapper: { width: 68, height: 68, justifyContent: 'center', alignItems: 'center', marginBottom: 10 },
-    ringIconOverlay: {
-        position: 'absolute', justifyContent: 'center', alignItems: 'center',
-        width: '100%', height: '100%',
-    },
-    tileName: { fontSize: 13, fontWeight: '600', textAlign: 'center', marginBottom: 3 },
-    tilePercent: { fontSize: 11, fontWeight: '600' },
+    categoryList: { gap: 8 },
+    categoryRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+    categoryMeta: { flex: 1, minWidth: 0 },
+    categoryName: { fontSize: 15, fontWeight: '700' },
+    categoryCaption: { fontSize: 12, marginTop: 2 },
+    categoryAmount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+    ringWrapper: { width: 42, height: 42, justifyContent: 'center', alignItems: 'center' },
+    ringIconOverlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
 
     emptyCategories: {
         borderRadius: 18, padding: 24,

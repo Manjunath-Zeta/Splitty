@@ -1,3 +1,5 @@
+import { ScreenHeader } from '../../components/ScreenHeader';
+import { memberBalances as calculateMemberBalances } from '../../lib/expenseMath';
 import React, { useMemo } from 'react';
 import {
     View,
@@ -10,7 +12,7 @@ import {
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { useSplittyStore } from '../../store/useSplittyStore';
 import { GlassCard } from '../../components/GlassCard';
-import { ArrowLeft, Users, Receipt, Banknote, Trash2, CheckCircle, ArrowRightLeft, Plus } from 'lucide-react-native';
+import { Users, Receipt, Banknote, Trash2, CheckCircle, ArrowRightLeft, Plus } from 'lucide-react-native';
 import { InitialsAvatar } from '../../components/InitialsAvatar';
 import { CategoryIcon } from '../../components/CategoryIcon';
 import * as Haptics from 'expo-haptics';
@@ -61,61 +63,15 @@ export default function GroupDetailsScreen() {
 
     // Net balance per member relative to "self"
     // Positive = member owes self, Negative = self owes member
-    const memberBalances = useMemo(() => {
-        const allMembers = ['self', ...(group?.members.filter(m => m !== 'self') ?? [])];
-        const net: Record<string, number> = {};
-        allMembers.forEach(m => { net[m] = 0; });
-
-        groupExpenses.forEach(e => {
-            if (e.isSettlement) {
-                if (e.payerId === 'self') {
-                    e.splitWith.forEach(recipient => {
-                        net[recipient] = (net[recipient] || 0) - (e.splitDetails?.[recipient] ?? e.amount);
-                    });
-                } else {
-                    net[e.payerId] = (net[e.payerId] || 0) + (e.splitDetails?.['self'] ?? e.amount);
-                }
-                return;
-            }
-
-            // Build participant list — always include self if it's a group expense
-            const rawParticipants = new Set([
-                ...e.splitWith,
-                e.payerId,
-                'self'
-            ]);
-            const participants = Array.from(rawParticipants);
-            const splitCount = participants.length;
-
-            participants.forEach(participant => {
-                if (participant === e.payerId) return;
-
-                let share = 0;
-                if (e.splitType === 'unequal' && e.splitDetails) {
-                    share = e.splitDetails[participant] ?? 0;
-                } else {
-                    share = e.amount / splitCount;
-                }
-
-                if (e.payerId === 'self') {
-                    net[participant] = (net[participant] || 0) + share;
-                } else if (participant === 'self') {
-                    net[e.payerId] = (net[e.payerId] || 0) - share;
-                }
-            });
-        });
-
-        delete net['self'];
-        return net;
-    }, [groupExpenses, group]);
+    const memberBalances = calculateMemberBalances(groupExpenses);
 
     const handleSettle = (memberId: string, balance: number) => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         const name = getMemberName(memberId);
         const amount = Math.abs(balance);
-        const payerId = balance > 0 ? 'self' : memberId;
-        const receiverId = balance > 0 ? memberId : 'self';
-        const msg = balance > 0
+        const payerId = balance > 0 ? memberId : 'self';
+        const receiverId = balance > 0 ? 'self' : memberId;
+        const msg = balance < 0
             ? `Mark that you paid ${name} ${formatCurrency(amount)}?`
             : `Mark that ${name} paid you ${formatCurrency(amount)}?`;
 
@@ -123,9 +79,13 @@ export default function GroupDetailsScreen() {
             { text: 'Cancel', style: 'cancel' },
             {
                 text: 'Settle',
-                onPress: () => {
-                    settleUp(payerId, receiverId, amount);
-                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                onPress: async () => {
+                    try {
+                        if (await settleUp(payerId, receiverId, amount, group?.id))
+                            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                    } catch (error) {
+                        Alert.alert('Settlement failed', String(error));
+                    }
                 }
             }
         ]);
@@ -143,42 +103,22 @@ export default function GroupDetailsScreen() {
             <>
                 <Stack.Screen options={{ headerShown: false }} />
                 <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+                    <ScreenHeader title="Group Details" />
                     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
                         <Text style={{ color: colors.textSecondary }}>Group not found.</Text>
-                        <Pressable onPress={() => router.back()} style={{ marginTop: 20 }}>
-                            <Text style={{ color: colors.primary }}>Go Back</Text>
-                        </Pressable>
                     </View>
                 </View>
             </>
         );
     }
 
-    const nonSelfMembers = group.members.filter(m => m !== 'self');
+    const nonSelfMembers = [...new Set([...group.members, ...Object.keys(memberBalances)])].filter(m => m !== 'self');
 
     return (
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
+            <ScreenHeader title="Group Details" />
             <ScrollView contentContainerStyle={styles.container}>
-                {/* Header */}
-                <View style={styles.header}>
-                    {isSkeuomorphic ? (
-                        <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                            <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                                <Pressable onPress={() => router.back()} style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]}>
-                                    <ArrowLeft size={24} color={colors.text} />
-                                </Pressable>
-                            </View>
-                        </View>
-                    ) : (
-                        <Pressable onPress={() => router.back()} style={styles.backButton}>
-                            <ArrowLeft size={24} color={colors.text} />
-                        </Pressable>
-                    )}
-                    <Text style={[styles.headerTitle, { color: colors.text }]}>Group Details</Text>
-                    <View style={{ width: 44 }} />
-                </View>
-
                 {/* Group Summary Card */}
                 {isSkeuomorphic ? (
                     <View style={[styles.skeuoCardOuter, skeuo.outset.light]}>
@@ -548,19 +488,6 @@ export default function GroupDetailsScreen() {
 
 const styles = StyleSheet.create({
     safeArea: { flex: 1 },
-    header: {
-        flexDirection: 'row', alignItems: 'center',
-        justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 16,
-    },
-    backButton: { padding: 4 },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: { fontSize: 18, fontWeight: '700' },
     container: { padding: 20, paddingTop: 0 },
     // Summary card
     summaryCard: { alignItems: 'center', padding: 24, marginBottom: 16, borderRadius: 24 },
@@ -623,8 +550,6 @@ const styles = StyleSheet.create({
     activityAmount: { fontSize: 16, fontWeight: '700' },
     emptyCard: { alignItems: 'center', justifyContent: 'center', padding: 40, gap: 16, borderRadius: 24 },
     emptyText: { fontSize: 14 },
-    skeuoIconWrapper: { borderRadius: 22 },
-    skeuoIconInner: { borderRadius: 22 },
     skeuoCardOuter: { borderRadius: 28, marginBottom: 16 },
     skeuoCardInner: { borderRadius: 28 },
     fab: {

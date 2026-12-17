@@ -1,3 +1,9 @@
+import { prepareSplit } from '../lib/expenseMath';
+import { billObjectPath } from '../lib/billStorage';
+import { supabase } from '../lib/supabase';
+import { ScreenHeader } from '../components/ScreenHeader';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import * as Crypto from 'expo-crypto';
 import React, { useState, useEffect } from 'react';
 import {
     View,
@@ -30,7 +36,7 @@ import { CategoryIcon } from '../components/CategoryIcon';
 
 export default function AddExpenseScreen() {
     const router = useRouter();
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const { id, groupId, friendId } = useLocalSearchParams<{ id?: string; groupId?: string; friendId?: string }>();
     const friends = useSplittyStore(state => state.friends);
     const groups = useSplittyStore(state => state.groups);
     const addExpense = useSplittyStore(state => state.addExpense);
@@ -53,10 +59,13 @@ export default function AddExpenseScreen() {
     const [amount, setAmount] = useState('');
     const [tagsInput, setTagsInput] = useState('');
     const [category, setCategory] = useState<string>('general');
-    const [type, setType] = useState<'individual' | 'group' | 'personal'>('individual');
+    const [type, setType] = useState<'individual' | 'group' | 'personal'>(!id && groupId ? 'group' : 'individual');
 
-    // Changed to Array for Multi-Select
-    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [selectedIds, setSelectedIds] = useState<string[]>(() => {
+        const preselected = !id && (groupId || friendId);
+        return preselected ? [preselected] : [];
+    });
+    const [selectedGroupMembers, setSelectedGroupMembers] = useState<string[] | null>(null);
 
     const [payerId, setPayerId] = useState('self');
     const [splitType, setSplitType] = useState<'equal' | 'unequal'>('equal');
@@ -67,45 +76,89 @@ export default function AddExpenseScreen() {
     const [frequency, setFrequency] = useState<Frequency>('monthly');
 
     const [billUrl, setBillUrl] = useState<string | null>(null);
+    const [localBillPreview, setLocalBillPreview] = useState<string | null>(null);
+    const [signedReceipt, setSignedReceipt] = useState<{ reference: string; url: string } | null>(null);
+    const [receiptUnavailable, setReceiptUnavailable] = useState(false);
+    const billPreview = localBillPreview || (signedReceipt?.reference === billUrl ? signedReceipt?.url : null);
+    const receiptUserId = useSplittyStore(state => state.session?.user.id);
     const [billSource, setBillSource] = useState<'camera' | 'gallery' | null>(null);
     const [isUploading, setIsUploading] = useState(false);
     const [showTagsInput, setShowTagsInput] = useState(false);
     const [isFullScreenVisible, setIsFullScreenVisible] = useState(false);
     const uploadBill = useSplittyStore(state => state.uploadBill);
 
-    // Determine participants
-    const getParticipants = () => {
-        if (type === 'personal') return ['self'];
-        if (selectedIds.length === 0) return ['self'];
-
-        if (type === 'individual') {
-            // Self + All selected friends
-            return Array.from(new Set(['self', ...selectedIds]));
-        } else {
-            // Group (Single selection allowed for groups logic-wise typically, 
-            // but if we supported multi-group splits it would be complex. Sticking to 1 group).
-            const groupId = selectedIds[0];
-            const group = groups.find(g => g.id === groupId);
-            return group ? Array.from(new Set(['self', ...group.members])) : ['self'];
+    useEffect(() => {
+        setSignedReceipt(null);
+        setReceiptUnavailable(false);
+        if (!billUrl || !receiptUserId) return;
+        const path = billObjectPath(billUrl, process.env.EXPO_PUBLIC_SUPABASE_URL ?? '');
+        if (!path) {
+            setReceiptUnavailable(true);
+            return;
         }
-    };
+        let cancelled = false;
+        async function signReceipt() {
+            try {
+                const { data, error } = await supabase.storage.from('bills').createSignedUrl(path!, 900);
+                if (cancelled) return;
+                if (error || !data?.signedUrl) setReceiptUnavailable(true);
+                else {
+                    setSignedReceipt({ reference: billUrl!, url: data.signedUrl });
+                    setReceiptUnavailable(false);
+                }
+            } catch {
+                if (!cancelled) setReceiptUnavailable(true);
+            }
+        }
+        void signReceipt();
+        const refresh = setInterval(signReceipt, 12 * 60_000);
+        return () => {
+            cancelled = true;
+            clearInterval(refresh);
+        };
+    }, [billUrl, receiptUserId]);
+
+    const selectedGroup = type === 'group' ? groups.find(group => group.id === selectedIds[0]) : undefined;
+    const originalGroupExpense = type === 'group'
+        ? expenses.find(expense => expense.id === id && expense.groupId === selectedIds[0])
+        : undefined;
+    const savedGroupMembers = originalGroupExpense?.splitWith ?? [];
+    const groupMemberChoices = [...new Set([...(selectedGroup?.members ?? []), ...savedGroupMembers])]
+        .filter(member => member !== 'self');
+    const groupMembers = (selectedGroupMembers ?? (savedGroupMembers.length ? savedGroupMembers : groupMemberChoices))
+        .filter(member => groupMemberChoices.includes(member));
+    const participants = ['self', ...(type === 'group' ? groupMembers : type === 'individual' ? selectedIds : [])];
 
     const getName = (userId: string) => {
         if (userId === 'self') return 'You';
-        return friends.find(f => f.id === userId)?.name || unknownFriendNames[userId] || 'Unknown';
+        return friends.find(friend => friend.id === userId || friend.linkedUserId === userId)?.name
+            || unknownFriendNames[userId]
+            || 'Group member';
     };
 
-    // Memoized toggle
-    const toggleSelection = React.useCallback((itemId: string) => {
+    const toggleSelection = (itemId: string) => {
         if (type === 'group') {
+            if (selectedIds[0] === itemId) return;
             setSelectedIds([itemId]);
+            setSelectedGroupMembers(null);
+            setPayerId('self');
+            setManualAmounts({});
         } else {
-            setSelectedIds(prev => prev.includes(itemId) ? prev.filter(i => i !== itemId) : [...prev, itemId]);
+            const removing = selectedIds.includes(itemId);
+            setSelectedIds(previous => removing ? previous.filter(value => value !== itemId) : [...previous, itemId]);
+            if (removing && payerId === itemId) setPayerId('self');
         }
-    }, [type]);
+    };
+
+    const toggleGroupMember = (member: string) => {
+        const removing = groupMembers.includes(member);
+        setSelectedGroupMembers(removing ? groupMembers.filter(value => value !== member) : [...groupMembers, member]);
+        if (removing && payerId === member) setPayerId('self');
+    };
 
     // Initialize Edit Mode
     useEffect(() => {
+        if (id && isEditing) return;
         if (id) {
             setIsEditing(false); // Reset to view mode when loading an ID
             const expense = expenses.find(e => e.id === id);
@@ -121,10 +174,8 @@ export default function AddExpenseScreen() {
                     setTagsInput(expense.tags.join(', '));
                     setShowTagsInput(true);
                 }
-                if (expense.billUrl) {
-                    setBillUrl(expense.billUrl);
-                    setBillSource('gallery'); // Default to gallery for existing expenses
-                }
+                setBillUrl(expense.billUrl ?? null);
+                setBillSource(expense.billUrl ? 'gallery' : null);
 
                 if (expense.isPersonal) {
                     setType('personal');
@@ -132,6 +183,7 @@ export default function AddExpenseScreen() {
                 } else if (expense.groupId) {
                     setType('group');
                     setSelectedIds([expense.groupId]);
+                    setSelectedGroupMembers(null);
                 } else if (expense.splitWith && expense.splitWith.length > 0) {
                     setType('individual');
                     setSelectedIds(expense.splitWith);
@@ -156,11 +208,37 @@ export default function AddExpenseScreen() {
     const handleTypeChange = (newType: 'individual' | 'group' | 'personal') => {
         setType(newType);
         setSelectedIds([]);
+        setSelectedGroupMembers(null);
         setPayerId('self');
         setManualAmounts({});
     };
 
-    const handleSave = () => {
+    // Keep the same primary key if the server commits but the response is lost.
+    const [requestId] = useState(() => Crypto.randomUUID());
+    const [saving, setSaving] = useState(false);
+    const splitInput = {
+        amount: Number(amount),
+        payerId,
+        groupId: type === 'group' ? selectedIds[0] : undefined,
+        splitWith: participants.filter(member => member !== 'self'),
+        splitType: type === 'personal' ? 'equal' as const : splitType,
+        splitDetails: type !== 'personal' && splitType === 'unequal'
+            ? Object.fromEntries(participants.map(member => [member, Number(manualAmounts[member] || '0')]))
+            : undefined,
+    };
+
+    let splitPreview: ReturnType<typeof prepareSplit> | undefined;
+    let splitError: string | undefined;
+    if (isEditing && type !== 'personal' && participants.length > 1 && amount.trim()) {
+        try {
+            splitPreview = prepareSplit(splitInput);
+        } catch (error) {
+            splitError = error instanceof Error ? error.message : 'Check the split amounts.';
+        }
+    }
+
+    const handleSave = async () => {
+        if (saving || isUploading) return;
         if (!description || !amount) {
             Alert.alert('Error', 'Please enter a description and amount');
             return;
@@ -170,31 +248,19 @@ export default function AddExpenseScreen() {
             return;
         }
 
-        const numericAmount = parseFloat(amount);
-        if (isNaN(numericAmount) || numericAmount <= 0) {
-            Alert.alert('Error', 'Invalid amount');
+        if (!Number.isFinite(splitInput.amount) || splitInput.amount <= 0) {
+            Alert.alert('Invalid amount', 'Enter a positive amount.');
             return;
         }
 
-        const participants = getParticipants();
-        const splitDetails: Record<string, number> = {};
+        if (type === 'group' && ((!selectedGroup && !originalGroupExpense) || participants.length < 2)) {
+            Alert.alert('Select group members', 'Choose at least one other member. If none are listed, add them to the group first.');
+            return;
+        }
 
-        if (splitType === 'unequal') {
-            let totalSplit = 0;
-            for (const pId of participants) {
-                const val = parseFloat(manualAmounts[pId] || '0');
-                if (isNaN(val)) {
-                    Alert.alert('Error', `Invalid amount for ${getName(pId)}`);
-                    return;
-                }
-                splitDetails[pId] = val;
-                totalSplit += val;
-            }
-
-            if (Math.abs(totalSplit - numericAmount) > 0.05) {
-                Alert.alert('Error', `Split amounts (${formatCurrency(totalSplit)}) must equal total (${formatCurrency(numericAmount)})`);
-                return;
-            }
+        if (splitError) {
+            Alert.alert('Check the split', splitError);
+            return;
         }
 
         const tagsArray = tagsInput
@@ -204,33 +270,26 @@ export default function AddExpenseScreen() {
 
         const expenseData = {
             description,
-            amount: numericAmount,
-            payerId,
+            ...splitInput,
             category,
-            groupId: type === 'group' ? selectedIds[0] : undefined,
-            splitWith: type === 'individual' ? selectedIds : [],
-            splitType,
-            splitDetails: splitType === 'unequal' ? splitDetails : undefined,
             isPersonal: type === 'personal',
             tags: tagsArray,
             billUrl: billUrl || undefined
         };
 
-        if (id) {
-            editExpense(id, expenseData);
-        } else {
-            addExpense(expenseData);
-
-            if (isRecurring) {
-                const { addRecurringExpense } = useSplittyStore.getState();
-                addRecurringExpense({
-                    ...expenseData,
-                    frequency
-                });
-            }
+        setSaving(true);
+        try {
+            const saved = id
+                ? await editExpense(id, expenseData)
+                : await addExpense(expenseData, { requestId, frequency: isRecurring ? frequency : undefined });
+            if (saved) router.back();
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Check your connection and retry.';
+            if (Platform.OS === 'web') window.alert(message);
+            else Alert.alert('Unable to confirm save', message);
+        } finally {
+            setSaving(false);
         }
-
-        router.back();
     };
 
     const pickImage = async (useCamera: boolean) => {
@@ -259,25 +318,24 @@ export default function AddExpenseScreen() {
             if (!result.canceled) {
                 const localUri = result.assets[0].uri;
                 setIsUploading(true);
-                setBillUrl(localUri); // Show local preview immediately
+                setLocalBillPreview(localUri);
                 setBillSource(useCamera ? 'camera' : 'gallery'); // Track the source
                 
-                const publicUrl = await uploadBill(localUri);
-                if (publicUrl) {
-                    setBillUrl(publicUrl);
+                const objectPath = await uploadBill(localUri);
+                if (objectPath) {
+                    setBillUrl(objectPath);
                 } else {
                     Alert.alert("Upload Failed", "Failed to upload the bill image to the cloud.");
-                    setBillUrl(null);
                 }
+                setLocalBillPreview(null);
                 setIsUploading(false);
             }
         } catch (error) {
             console.error("Error picking image:", error);
+            setLocalBillPreview(null);
             setIsUploading(false);
         }
     };
-
-    const participants = getParticipants();
 
     // Derived calculations for feedback
     const numericAmount = parseFloat(amount || '0');
@@ -290,26 +348,19 @@ export default function AddExpenseScreen() {
     const remainingAmount = numericAmount - currentSplitTotal;
 
         return (
+            <SafeAreaProvider>
             <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+                <Stack.Screen options={{ headerShown: false }} />
+                <ScreenHeader
+                    title={id ? (isEditing ? 'Edit Expense' : 'Expense Details') : 'New Expense'}
+                    close
+                    rightAction={id && !isEditing ? {
+                        label: 'Edit expense',
+                        icon: <Edit2 size={21} color={colors.primary} />,
+                        onPress: () => setIsEditing(true),
+                    } : undefined}
+                />
                 <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 100 }} keyboardShouldPersistTaps="handled">
-                    <Stack.Screen options={{ headerShown: false }} />
-                    <View style={styles.customHeader}>
-                        <Pressable onPress={() => router.back()} style={styles.closeButton}>
-                            <X size={24} color={colors.text} />
-                        </Pressable>
-                        <Text style={[styles.screenTitle, { color: colors.text }]}>
-                            {id ? (isEditing ? 'Edit Expense' : 'Expense Details') : 'New Expense'}
-                        </Text>
-
-                        {id && !isEditing ? (
-                            <Pressable onPress={() => setIsEditing(true)} style={styles.closeButton}>
-                                <Edit2 size={24} color={colors.primary} />
-                            </Pressable>
-                        ) : (
-                            <View style={{ width: 24 }} />
-                        )}
-                    </View>
-
                     <View style={isSkeuomorphic ? [styles.skeuoCardWrapper, skeuo.outset.light] : null}>
                         <View style={isSkeuomorphic ? [styles.skeuoCardInner, skeuo.outset.dark] : null}>
                             <LinearGradient
@@ -386,13 +437,13 @@ export default function AddExpenseScreen() {
                                         )}
                                     </View>
 
-                                    {billUrl && (
+                                    {billPreview && (
                                         <Pressable 
                                             style={styles.imageContainer} 
                                             onPress={() => setIsFullScreenVisible(true)}
                                         >
                                             <Image 
-                                                source={{ uri: billUrl }} 
+                                                source={{ uri: billPreview }}
                                                 style={styles.thumbnail} 
                                                 resizeMode="cover"
                                             />
@@ -405,6 +456,10 @@ export default function AddExpenseScreen() {
                                                 <Text style={[styles.viewModeHint, { color: colors.textSecondary }]}>Tap to view full bill</Text>
                                             )}
                                         </Pressable>
+                                    )}
+
+                                    {!!billUrl && receiptUnavailable && (
+                                        <Text style={[styles.viewModeHint, { color: colors.textSecondary }]}>Receipt unavailable</Text>
                                     )}
 
                                     {showTagsInput && (
@@ -490,6 +545,40 @@ export default function AddExpenseScreen() {
 
 
 
+                    {type === 'group' && selectedIds.length > 0 && (
+                        <View style={styles.memberPanel}>
+                            <Text style={[styles.sectionTitle, { color: colors.text }]}>Group members in this split</Text>
+                            {groupMemberChoices.length ? (
+                                <View style={styles.memberList}>
+                                    <Text style={[styles.memberHint, { color: colors.textSecondary }]}>You’re included</Text>
+                                    {groupMemberChoices.map(member => {
+                                        const checked = groupMembers.includes(member);
+                                        return (
+                                            <Pressable
+                                                key={member}
+                                                accessibilityRole="checkbox"
+                                                accessibilityState={{ checked, disabled: !isEditing }}
+                                                disabled={!isEditing || saving}
+                                                onPress={() => toggleGroupMember(member)}
+                                                style={[styles.memberChip, {
+                                                    backgroundColor: checked ? colors.primary + '18' : colors.surface,
+                                                    borderColor: checked ? colors.primary : colors.border,
+                                                }]}
+                                            >
+                                                {checked && <Check size={16} color={colors.primary} />}
+                                                <Text style={{ color: colors.text }}>{getName(member)}</Text>
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            ) : (
+                                <Text style={[styles.memberHint, { color: colors.textSecondary }]}>
+                                    This group has no other members yet. Add them in Groups before splitting an expense.
+                                </Text>
+                            )}
+                        </View>
+                    )}
+
                     <Text style={[styles.sectionTitle, { color: colors.text }]}>Category</Text>
                     <View style={{ marginBottom: 24 }}>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
@@ -524,7 +613,7 @@ export default function AddExpenseScreen() {
                     </View>
 
                     {
-                        selectedIds.length > 0 && type !== 'personal' && (
+                        participants.length > 1 && type !== 'personal' && (
                             <SplitDetails
                                 participants={participants}
                                 payerId={payerId}
@@ -578,9 +667,28 @@ export default function AddExpenseScreen() {
                         </View>
                     )}
 
+                    {(splitPreview || splitError) && (
+                        <View style={[styles.splitPreview, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                            <Text accessibilityRole="header" style={[styles.previewTitle, { color: colors.text }]}>Split summary</Text>
+                            <Text style={{ color: colors.textSecondary }}>Paid by {getName(payerId)}</Text>
+                            {splitError ? (
+                                <Text style={{ color: colors.error }}>{splitError}</Text>
+                            ) : (
+                                Object.entries(splitPreview?.splitDetails ?? {}).map(([member, share]) => (
+                                    <View key={member} style={styles.previewRow}>
+                                        <Text style={[styles.previewName, { color: colors.text }]}>{getName(member)}</Text>
+                                        <Text style={[styles.previewAmount, { color: colors.text }]}>{formatCurrency(share)}</Text>
+                                    </View>
+                                ))
+                            )}
+                        </View>
+                    )}
+
                     {isEditing && (
                         <VibrantButton
                             title={id ? "Update Expense" : "Save Expense"}
+                            loading={saving}
+                            disabled={saving || isUploading}
                             onPress={handleSave}
                             style={styles.saveButton}
                         />
@@ -595,16 +703,17 @@ export default function AddExpenseScreen() {
                         >
                             <X size={30} color="white" />
                         </Pressable>
-                        {billUrl && (
+                        {billPreview && (
                             <Image 
-                                source={{ uri: billUrl }} 
+                                source={{ uri: billPreview }}
                                 style={{ width: '100%', height: '80%' }} 
                                 resizeMode="contain" 
                             />
                         )}
                     </View>
                 </Modal>
-            </KeyboardAvoidingView >
+            </KeyboardAvoidingView>
+            </SafeAreaProvider>
     );
 }
 
@@ -616,6 +725,10 @@ const styles = StyleSheet.create({
     header: {
         marginBottom: 16, // Reduced from 20
     },
+    memberPanel: { marginTop: 6, marginBottom: 22 },
+    memberList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+    memberHint: { fontSize: 14, lineHeight: 20 },
+    memberChip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12, borderRadius: 13, borderWidth: 1 },
     card: {
         marginBottom: 16, // Reduced from 24
     },
@@ -648,6 +761,11 @@ const styles = StyleSheet.create({
     activeTabText: {
         color: 'white',
     },
+    splitPreview: { padding: 16, marginBottom: 12, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
+    previewTitle: { fontSize: 16, fontWeight: '700' },
+    previewRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
+    previewName: { flexShrink: 1 },
+    previewAmount: { fontWeight: '600', fontVariant: ['tabular-nums'] },
     saveButton: {
         marginBottom: 110,
     },
@@ -726,20 +844,6 @@ const styles = StyleSheet.create({
     },
     gap: {
         width: 12,
-    },
-    customHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: 16,
-        marginTop: Platform.OS === 'android' ? 40 : 10,
-    },
-    closeButton: {
-        padding: 4,
-    },
-    screenTitle: {
-        fontSize: 16,
-        fontWeight: '600',
     },
     skeuoCardWrapper: {
         marginBottom: 16,

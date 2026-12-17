@@ -1,3 +1,4 @@
+import { ScreenHeader } from '../components/ScreenHeader';
 import React from 'react';
 import {
     View,
@@ -6,10 +7,9 @@ import {
     Dimensions,
     Pressable
 } from 'react-native';
-import { useRouter, Stack } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useSplittyStore } from '../store/useSplittyStore';
 import { DebtTree } from '../components/DebtTree';
-import { ChevronLeft } from 'lucide-react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 import { Skeuomorphic } from '../constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -18,7 +18,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import Zoom from 'react-native-zoom-reanimated';
 
 export default function DebtTreeScreen() {
-    const router = useRouter();
     const colors = useSplittyStore(s => s.colors);
     const groups = useSplittyStore(s => s.groups);
     const appearance = useSplittyStore(s => s.appearance);
@@ -32,23 +31,7 @@ export default function DebtTreeScreen() {
     return (
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
-            <View style={[styles.header, !isSkeuomorphic && { borderBottomWidth: 1, borderBottomColor: colors.border }]}>
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                            <Pressable onPress={() => router.back()} style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]}>
-                                <ChevronLeft size={28} color={colors.text} />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                    <Pressable onPress={() => router.back()} style={styles.backButton}>
-                        <ChevronLeft size={28} color={colors.text} />
-                    </Pressable>
-                )}
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Debt Flow Map</Text>
-                <View style={{ width: 44 }} />
-            </View>
+            <ScreenHeader title="Debt Flow Map" />
 
             <View style={[styles.filterContainer, !isSkeuomorphic && { borderBottomWidth: 1, borderBottomColor: colors.border }]}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
@@ -138,29 +121,6 @@ const styles = StyleSheet.create({
     safeArea: {
         flex: 1,
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 12,
-        zIndex: 10,
-    },
-    backButton: {
-        padding: 4,
-        marginLeft: -4,
-    },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: {
-        fontSize: 18,
-        fontWeight: '700',
-    },
     filterContainer: {
         paddingVertical: 12,
         zIndex: 10,
@@ -218,12 +178,6 @@ const styles = StyleSheet.create({
         fontSize: 14,
         fontWeight: '600',
         paddingHorizontal: 16,
-    },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
     },
     skeuoChipOuter: {
         borderRadius: 24,

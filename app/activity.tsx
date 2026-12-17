@@ -1,3 +1,4 @@
+import { ScreenHeader } from '../components/ScreenHeader';
 import React, { useState, useMemo, useCallback } from 'react';
 import {
     View,
@@ -10,12 +11,11 @@ import {
     Pressable
 } from 'react-native';
 import { useRouter, Stack } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSplittyStore } from '../store/useSplittyStore';
 import { GlassCard } from '../components/GlassCard';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { VibrantButton } from '../components/VibrantButton';
-import { ArrowLeft, Search, Trash2, Banknote, Users, Receipt } from 'lucide-react-native';
+import { Search, Trash2, Banknote, Users, Receipt } from 'lucide-react-native';
 import { EmptyState } from '../components/EmptyState';
 import { CATEGORIES } from '../constants/Categories';
 import * as Haptics from 'expo-haptics';
@@ -23,7 +23,6 @@ import { Skeuomorphic } from '../constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
 
 export default function ActivityScreen() {
-    const insets = useSafeAreaInsets();
     const router = useRouter();
 
     const expenses = useSplittyStore(s => s.expenses);
@@ -227,31 +226,7 @@ export default function ActivityScreen() {
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
 
-            <View style={[styles.header, { paddingTop: insets.top + (isSkeuomorphic ? 10 : 0) }]}>
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                            <Pressable 
-                                onPress={() => router.back()} 
-                                style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]}
-                                hitSlop={20}
-                            >
-                                <ArrowLeft size={24} color={colors.text} />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                    <Pressable 
-                        onPress={() => router.back()} 
-                        style={styles.backButton}
-                        hitSlop={20}
-                    >
-                        <ArrowLeft size={24} color={colors.text} />
-                    </Pressable>
-                )}
-                <Text style={[styles.headerTitle, { color: colors.text }]}>All Activity</Text>
-                <View style={{ width: 44 }} />
-            </View>
+            <ScreenHeader title="All Activity" />
 
             <View style={styles.searchContainer}>
                 {isSkeuomorphic ? (
@@ -347,22 +322,6 @@ export default function ActivityScreen() {
 
 const styles = StyleSheet.create({
     safeArea: { flex: 1 },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 16,
-    },
-    backButton: { padding: 4 },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: { fontSize: 18, fontWeight: '700' },
     searchContainer: { paddingHorizontal: 20, marginBottom: 16 },
     searchBar: {
         flexDirection: 'row',
@@ -448,12 +407,6 @@ const styles = StyleSheet.create({
         borderRadius: 24,
     },
     filterChipText: { fontSize: 13 },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
-    },
     skeuoCardOuter: {
         borderRadius: 24,
         marginBottom: 12,

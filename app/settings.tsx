@@ -1,21 +1,19 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Switch, Pressable, Alert, Modal, Platform } from 'react-native';
+import { ScreenHeader } from '../components/ScreenHeader';
+import React from 'react';
+import { View, Text, StyleSheet, ScrollView, Switch, Pressable, Alert } from 'react-native';
 import { Image } from 'expo-image';
-import { AccentPalettes, AccentName, AppearanceMode, Skeuomorphic } from '../../constants/Colors';
+import { Skeuomorphic } from '../constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
-import { supabase } from '../../lib/supabase';
-import { GlassCard } from '../../components/GlassCard';
-import { useSplittyStore } from '../../store/useSplittyStore';
-import { User, Bell, Trash2, LogOut, ChevronRight, CreditCard, DollarSign, Activity, Palette, X, Tag, BarChart2 } from 'lucide-react-native';
+import { supabase } from '../lib/supabase';
+import { GlassCard } from '../components/GlassCard';
+import { useSplittyStore } from '../store/useSplittyStore';
+import { User, Bell, Trash2, LogOut, ChevronRight, CreditCard, DollarSign, Activity, Palette, Tag, BarChart2, CircleHelp } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function SettingsScreen() {
     const clearData = useSplittyStore(s => s.clearData);
     const appearance = useSplittyStore(s => s.appearance);
-    const setAppearance = useSplittyStore(s => s.setAppearance);
-    const accent = useSplittyStore(s => s.accent);
-    const setAccent = useSplittyStore(s => s.setAccent);
     const colors = useSplittyStore(s => s.colors);
     const currency = useSplittyStore(s => s.currency);
     const setCurrency = useSplittyStore(s => s.setCurrency);
@@ -26,32 +24,12 @@ export default function SettingsScreen() {
     const setRolloverEnabled = useSplittyStore(s => s.setRolloverEnabled);
     const signOut = useSplittyStore(s => s.signOut);
     const designPreference = useSplittyStore(s => s.designPreference);
-    const setDesignPreference = useSplittyStore(s => s.setDesignPreference);
     const router = useRouter();
     const insets = useSafeAreaInsets();
 
     const isDark = appearance === 'dark';
     const isSkeuomorphic = designPreference === 'skeuomorphic';
     const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
-    const [themeModalVisible, setThemeModalVisible] = useState(false);
-
-    const accentOptions: { name: AccentName; label: string; preview: string }[] = [
-        { name: 'classic', label: 'Classic', preview: AccentPalettes.classic.primary },
-        { name: 'midnight', label: 'Midnight', preview: AccentPalettes.midnight.primary },
-        { name: 'sunset', label: 'Sunset', preview: AccentPalettes.sunset.primary },
-        { name: 'forest', label: 'Forest', preview: AccentPalettes.forest.primary },
-        { name: 'ruby', label: 'Ruby', preview: AccentPalettes.ruby.primary },
-        { name: 'ocean', label: 'Ocean', preview: AccentPalettes.ocean.primary },
-        { name: 'sunflower', label: 'Sunflower', preview: AccentPalettes.sunflower.primary },
-        { name: 'emerald', label: 'Emerald', preview: AccentPalettes.emerald.primary },
-        { name: 'amethyst', label: 'Amethyst', preview: AccentPalettes.amethyst.primary },
-        { name: 'rose', label: 'Rose', preview: AccentPalettes.rose.primary },
-        { name: 'amber', label: 'Amber', preview: AccentPalettes.amber.primary },
-        { name: 'sapphire', label: 'Sapphire', preview: AccentPalettes.sapphire.primary },
-        { name: 'fuchsia', label: 'Fuchsia', preview: AccentPalettes.fuchsia.primary },
-        { name: 'slate', label: 'Slate', preview: AccentPalettes.slate.primary },
-    ];
-
     const handleCurrencyChange = () => {
         Alert.alert(
             "Select Currency",
@@ -70,7 +48,7 @@ export default function SettingsScreen() {
     const handleClearData = async () => {
         Alert.alert(
             "Delete Account",
-            "This will delete all friends, groups, and expenses. This action cannot be undone.",
+            "This permanently deletes your account and expenses you created. Other people keep their accounts and contacts, and their saved contact for you becomes unlinked.",
             [
                 { text: "Cancel", style: "cancel" },
                 {
@@ -82,7 +60,7 @@ export default function SettingsScreen() {
                             if (error) throw error;
 
                             await signOut();
-                            Alert.alert("Account Deleted", "Your account and all associated data have been permanently removed.");
+                            Alert.alert("Account Deleted", "Your account has been permanently deleted.");
                         } catch (err: any) {
                             Alert.alert("Error Deleting Account", err.message);
                         }
@@ -151,9 +129,9 @@ export default function SettingsScreen() {
     };
 
     return (
-        <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background, paddingTop: insets.top }]}>
+        <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background, paddingTop: 0 }]}>
+            <ScreenHeader title="Settings" />
             <ScrollView contentContainerStyle={[styles.container, { paddingBottom: insets.bottom + 120 }]}>
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Settings</Text>
 
                 <View style={styles.section}>
                     <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>Profile</Text>
@@ -204,53 +182,14 @@ export default function SettingsScreen() {
                     )}
                 </View>
 
-                {renderCard("Appearance", (
-                    <>
-                        {renderSettingItem(
-                            <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: colors.text }} />,
-                            "Dark Mode",
-                            <Switch
-                                value={isDark}
-                                onValueChange={(val) => setAppearance(val ? 'dark' : 'light')}
-                                trackColor={{ false: colors.border, true: colors.primary }}
-                                thumbColor={'white'}
-                            />
-                        )}
-                        <View style={[styles.separator, { backgroundColor: colors.border }]} />
-                        {renderSettingItem(
-                            <Palette size={20} color={colors.textSecondary} />,
-                            "UI Design",
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                <Text style={{ color: colors.textSecondary, fontSize: 16 }}>
-                                    {`${designPreference === 'skeuomorphic' ? 'Skeuomorphic' : 'Existing'}`}
-                                </Text>
-                                <ChevronRight size={20} color={colors.textSecondary} />
-                            </View>,
-                            () => {
-                                Alert.alert(
-                                    "UI Design",
-                                    "Choose your preferred interface style",
-                                    [
-                                        { text: "Existing (Default)", onPress: () => setDesignPreference('existing') },
-                                        { text: "Skeuomorphic", onPress: () => setDesignPreference('skeuomorphic') },
-                                        { text: "Cancel", style: "cancel" }
-                                    ]
-                                );
-                            }
-                        )}
-                    </>
-                ))}
-
-                {renderCard("Accent Theme", (
-                    renderSettingItem(
-                        <Palette size={20} color={colors.textSecondary} />,
-                        "Choose Theme",
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                            <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: (AccentPalettes[accent] || AccentPalettes.classic).primary }} />
-                            <ChevronRight size={20} color={colors.textSecondary} />
-                        </View>,
-                        () => setThemeModalVisible(true)
-                    )
+                {renderCard("Appearance", renderSettingItem(
+                    <Palette size={20} color={colors.primary} />,
+                    "Appearance",
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={{ color: colors.textSecondary }}>{isSkeuomorphic ? 'Tactile' : 'Minimal'}</Text>
+                        <ChevronRight size={18} color={colors.textSecondary} />
+                    </View>,
+                    () => router.push('/appearance')
                 ))}
 
                 {renderCard("General", (
@@ -319,6 +258,13 @@ export default function SettingsScreen() {
                     )
                 ))}
 
+                {renderCard("Help", renderSettingItem(
+                    <CircleHelp size={20} color={colors.textSecondary} />,
+                    "Support",
+                    <ChevronRight size={20} color={colors.textSecondary} />,
+                    () => router.push('/support')
+                ))}
+
                 {renderCard("Danger Zone", (
                     renderSettingItem(
                         <Trash2 size={20} color={colors.error} />,
@@ -342,43 +288,6 @@ export default function SettingsScreen() {
                 </View>
             </ScrollView>
 
-            <Modal
-                visible={themeModalVisible}
-                animationType="slide"
-                transparent={true}
-                onRequestClose={() => setThemeModalVisible(false)}
-            >
-                <View style={[styles.modalOverlay, { backgroundColor: isDark ? 'rgba(0,0,0,0.8)' : 'rgba(0,0,0,0.5)' }]}>
-                    <View style={[styles.modalContent, { backgroundColor: colors.background }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: colors.text }]}>Choose Accent Theme</Text>
-                            <Pressable onPress={() => setThemeModalVisible(false)} style={styles.modalCloseButton}>
-                                <X size={24} color={colors.textSecondary} />
-                            </Pressable>
-                        </View>
-                        <ScrollView contentContainerStyle={styles.modalGrid} showsVerticalScrollIndicator={false}>
-                            {accentOptions.map((opt) => (
-                                <Pressable
-                                    key={opt.name}
-                                    style={[
-                                        styles.themeOptionModal,
-                                        { borderColor: accent === opt.name ? colors.primary : colors.border },
-                                        accent === opt.name && { backgroundColor: colors.primary + '10' }
-                                    ]}
-                                    onPress={() => {
-                                        setAccent(opt.name);
-                                        setThemeModalVisible(false);
-                                    }}
-                                >
-                                    <View style={[styles.themePreviewModal, { backgroundColor: opt.preview }]} />
-                                    <Text style={[styles.themeLabelModal, { color: accent === opt.name ? colors.primary : colors.text }]}>{opt.label}</Text>
-                                </Pressable>
-                            ))}
-                            <View style={{ width: '100%', height: 20 }} />
-                        </ScrollView>
-                    </View>
-                </View>
-            </Modal>
         </View>
     );
 }
@@ -389,11 +298,6 @@ const styles = StyleSheet.create({
     },
     container: {
         padding: 20,
-    },
-    headerTitle: {
-        fontSize: 28,
-        fontWeight: '700',
-        marginBottom: 24,
     },
     section: {
         marginBottom: 24,

@@ -1,385 +1,299 @@
-import React, { useState, useEffect } from 'react';
-import {
-    View,
-    Text,
-    StyleSheet,
-    ScrollView,
-    TextInput,
-    KeyboardAvoidingView,
-    Platform,
-    Alert,
-    Pressable
-} from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import { X, Sparkles, CheckCircle2, Eye, EyeOff } from 'lucide-react-native';
-import { useSplittyStore } from '../store/useSplittyStore';
-import { GlassCard } from '../components/GlassCard';
-import { VibrantButton } from '../components/VibrantButton';
+import { ScreenHeader } from '../components/ScreenHeader';
+import React, { useMemo, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Eye, EyeOff, Sparkles, Trash2 } from 'lucide-react-native';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { DraggableCategoryList } from '../components/DraggableCategoryList';
-import * as Haptics from 'expo-haptics';
+import { VibrantButton } from '../components/VibrantButton';
+import { allocateBudget, parseBudgetTotal } from '../lib/allocateBudget';
+import { useBudgetCategories } from '../lib/useBudgetCategories';
+import { resolveBudgetAmounts } from '../lib/budgetAmounts';
 import { Skeuomorphic } from '../constants/Colors';
-import { LinearGradient } from 'expo-linear-gradient';
+import { useSplittyStore } from '../store/useSplittyStore';
 
 export default function SetBudgetScreen() {
-    const router = useRouter();
     const { month } = useLocalSearchParams<{ month: string }>();
+    const now = new Date();
+    const monthKey = month ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    return <SafeAreaProvider><BudgetEditor key={monthKey} monthKey={monthKey} /></SafeAreaProvider>;
+}
+
+function BudgetEditor({ monthKey }: { monthKey: string }) {
+    const router = useRouter();
+    const insets = useSafeAreaInsets();
     const colors = useSplittyStore(s => s.colors);
-    const budgets = useSplittyStore(s => s.budgets);
-    const setCategoryBudget = useSplittyStore(s => s.setCategoryBudget);
-    const autoFillBudget = useSplittyStore(s => s.autoFillBudget);
+    const currentBudget = useSplittyStore(s => s.budgets.find(budget => budget.month === monthKey));
+    const saveMonthBudget = useSplittyStore(s => s.saveMonthBudget);
+    const suggestMonthBudget = useSplittyStore(s => s.suggestMonthBudget);
+    const getMonthBudgetHistory = useSplittyStore(s => s.getMonthBudgetHistory);
     const formatCurrency = useSplittyStore(s => s.formatCurrency);
     const getCurrencySymbol = useSplittyStore(s => s.getCurrencySymbol);
-    const categories = useSplittyStore(s => s.categories);
-    const categoryOrder = useSplittyStore(s => s.categoryOrder);
-    const setCategoryOrder = useSplittyStore(s => s.setCategoryOrder);
-    const hiddenBudgetCategories = useSplittyStore(s => s.hiddenBudgetCategories);
-    const toggleCategoryBudgetVisibility = useSplittyStore(s => s.toggleCategoryBudgetVisibility);
-    const designPreference = useSplittyStore(s => s.designPreference);
+    const getCategoryById = useSplittyStore(s => s.getCategoryById);
+    const { categories, resolve } = useBudgetCategories();
+    const rawOrder = useSplittyStore(s => s.categoryOrder);
+    const order = useMemo(() => [...new Set(rawOrder.map(id => resolve(id).id))], [rawOrder, resolve]);
+    const setOrder = useSplittyStore(s => s.setCategoryOrder);
+    const rawHiddenIds = useSplittyStore(s => s.hiddenBudgetCategories);
+    const hiddenIds = useMemo(() => new Set(rawHiddenIds.map(id => resolve(id).id)), [rawHiddenIds, resolve]);
+    const toggleVisibility = useSplittyStore(s => s.toggleCategoryBudgetVisibility);
+    const design = useSplittyStore(s => s.designPreference);
     const appearance = useSplittyStore(s => s.appearance);
+    const skeuo = Skeuomorphic[appearance === 'dark' ? 'dark' : 'light'];
 
-    const isSkeuomorphic = designPreference === 'skeuomorphic';
-    const isDark = appearance === 'dark';
-    const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
+    const [draft, setDraft] = useState<Record<string, string>>({});
+    const [saving, setSaving] = useState(false);
+    const [allocationInput, setAllocationInput] = useState('');
+    const [allocationNote, setAllocationNote] = useState('');
+    const [allocationError, setAllocationError] = useState('');
+    const original = useMemo(() => ({
+        ...Object.fromEntries(categories.map(category => [category.id, category.defaultBudget ?? 0])),
+        ...resolveBudgetAmounts(currentBudget?.categories, resolve)
+    }), [categories, currentBudget, resolve]);
+    const orderedIds = useMemo(() => {
+        const rank = new Map(order.map((id, index) => [id, index]));
+        return categories.map(category => category.id).sort((a, b) =>
+            (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity)
+        );
+    }, [categories, order]);
+    const monthName = new Date(`${monthKey}-01T00:00:00`).toLocaleString(undefined, { month: 'long', year: 'numeric' });
+    const valueFor = (id: string) => draft[id] ?? (original[id] > 0 ? String(original[id]) : '');
+    const projected = orderedIds.reduce((sum, id) => hiddenIds.has(id) ? sum : sum + (Number(valueFor(id)) || 0), 0);
+    const updateDraft = (id: string, value: string) => setDraft(previous => ({ ...previous, [id]: value }));
 
-    // Fallback to current month if navigating here without params
-    const monthKey = typeof month === 'string' ? month : `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
-
-    // Extract Display label e.g., November 2023
-    const dateObj = new Date(`${monthKey}-01T00:00:00Z`);
-    const monthName = dateObj.toLocaleString('default', { month: 'long', year: 'numeric' });
-
-    const currentBudget = budgets.find(b => b.month === monthKey);
-
-    // We maintain a local editing state of all categories
-    const [localBudgets, setLocalBudgets] = useState<Record<string, string>>({});
-
-    const orderedCategories = React.useMemo(() => {
-        const editableCategories = categories.filter(c => c.id !== 'general');
-        if (!categoryOrder || categoryOrder.length === 0) return editableCategories;
-
-        return [...editableCategories].sort((a, b) => {
-            const indexA = categoryOrder.indexOf(a.id);
-            const indexB = categoryOrder.indexOf(b.id);
-            if (indexA === -1 && indexB === -1) return 0;
-            if (indexA === -1) return 1;
-            if (indexB === -1) return -1;
-            return indexA - indexB;
-        });
-    }, [categories, categoryOrder]);
-
-    useEffect(() => {
-        // Initialize local input values based on store budget
-        const initialForm: Record<string, string> = {};
-
-        // Load default budgets first as fallback
-        categories.forEach(cat => {
-            if (cat.defaultBudget && cat.defaultBudget > 0) {
-                initialForm[cat.id] = cat.defaultBudget.toString();
-            }
-        });
-
-        // Override with explicit month budgets
-        if (currentBudget) {
-            Object.entries(currentBudget.categories).forEach(([cat, amt]) => {
-                if (amt > 0) {
-                    initialForm[cat] = amt.toString();
-                } else if (amt === 0) {
-                    // User explicitly set to 0, which overrides default budget
-                    initialForm[cat] = '';
-                }
-            });
+    const handleSmartAllocate = () => {
+        const total = parseBudgetTotal(allocationInput);
+        if (total === null) {
+            setAllocationError('Enter a positive whole-number total, such as 20,000.');
+            return;
         }
-        setLocalBudgets(initialForm);
-    }, [currentBudget, categories]);
+        const history = getMonthBudgetHistory(monthKey);
+        const visible = orderedIds.filter(id => !hiddenIds.has(id));
+        const suggestion = allocateBudget(total, visible.map(id => ({
+            id,
+            label: getCategoryById(id).label,
+            planned: original[id] ?? 0,
+            spent: history[id] ?? 0,
+        })));
+        if (!suggestion) {
+            setAllocationError('Show at least one budget category to allocate a total.');
+            return;
+        }
+        const basis = {
+            spending: 'Based on your share of spending over the previous 3 months.',
+            planned: 'Based on your existing budget proportions.',
+            starter: 'Based on a starter split weighted toward essentials.',
+        }[suggestion.basis];
+        setAllocationError('');
+        setAllocationNote(`${basis} Review or adjust the amounts before saving.`);
+        setDraft(previous => ({
+            ...previous,
+            ...Object.fromEntries(Object.entries(suggestion.amounts).map(([id, amount]) => [id, amount ? String(amount) : '']))
+        }));
+    };
 
     const handleAutoFill = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        autoFillBudget(monthKey);
-        // Toast or notification could be added here
-        Alert.alert("Auto-Fill Completed", "We analyzed your last 3 months to suggest these amounts.");
+        const suggestions = Object.entries(suggestMonthBudget(monthKey))
+            .filter(([id]) => orderedIds.includes(id) && !hiddenIds.has(id));
+        if (!suggestions.length) {
+            Alert.alert('No budget suggestions', 'There is no recent spending to use for your visible categories.');
+            return;
+        }
+        setAllocationNote('');
+        setDraft(previous => ({
+            ...previous,
+            ...Object.fromEntries(suggestions.map(([id, amount]) => [id, String(amount)]))
+        }));
     };
 
-    const handleSave = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    const handleSave = async () => {
+        if (saving) return;
+        const changes: Record<string, number> = {};
+        for (const id of orderedIds) {
+            const value = draft[id];
+            if (value === undefined) continue;
+            const amount = Number(value);
+            if (!Number.isFinite(amount) || amount < 0) {
+                Alert.alert('Invalid budget amount', `Check the amount for ${getCategoryById(id).label}.`);
+                return;
+            }
+            if (amount !== (original[id] ?? 0)) changes[id] = amount;
+        }
 
-        // Loop through all inputs and save to store
-        Object.entries(localBudgets).forEach(([categoryId, amountStr]) => {
-            const amount = parseFloat(amountStr || '0');
-            // Allow setting 0 to clear it
-            setCategoryBudget(monthKey, categoryId, amount);
-        });
-
-        router.back();
+        setSaving(true);
+        try {
+            await saveMonthBudget(monthKey, changes);
+            router.back();
+        } catch {
+            Alert.alert('Could not save budgets', 'Your edits are still here. Check your connection and try again.');
+        } finally {
+            setSaving(false);
+        }
     };
 
-    const handleAmountChange = (text: string, categoryId: string) => {
-        // Only allow numbers and decimal point
-        const cleaned = text.replace(/[^0-9.]/g, '');
-        setLocalBudgets(prev => ({ ...prev, [categoryId]: cleaned }));
-    };
-
-    const totalProjected = Object.entries(localBudgets).reduce((sum, [catId, val]) => {
-        if (hiddenBudgetCategories.includes(catId)) return sum;
-        return sum + (parseFloat(val) || 0);
-    }, 0);
     const currency = getCurrencySymbol();
-
     return (
-        <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
-            <KeyboardAvoidingView
-                style={styles.keyboardView}
-                behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            >
-                <View style={styles.header}>
-                    <Pressable onPress={() => router.back()} style={styles.closeButton}>
-                        <X color={colors.text} size={28} />
-                    </Pressable>
-                    <Text style={[styles.headerTitle, { color: colors.text }]}>Set Category Budgets</Text>
-                    <Pressable onPress={handleSave} style={styles.saveButton}>
-                        <CheckCircle2 color={colors.primary} size={28} />
-                    </Pressable>
-                </View>
+        <KeyboardAvoidingView
+            style={[styles.screen, { backgroundColor: colors.background }]}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+            <ScreenHeader title="Edit budgets" subtitle={monthName} close disabled={saving} />
 
-                <ScrollView contentContainerStyle={styles.container}>
-                    <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-                        Plan your spending for {monthName}
-                    </Text>
-
-                    {isSkeuomorphic ? (
-                        <View style={[styles.skeuoAutoFillWrapper, skeuo.outset.light]}>
-                            <View style={[styles.skeuoAutoFillInner, skeuo.outset.dark]}>
-                                <LinearGradient colors={skeuo.surfaceGradient} style={styles.autoFillCard}>
-                                    <View style={styles.autoFillHeader}>
-                                        <Sparkles color={colors.primary} size={24} />
-                                        <Text style={[styles.autoFillTitle, { color: colors.text }]}>Smart Auto-Fill</Text>
-                                    </View>
-                                    <Text style={[styles.autoFillDesc, { color: colors.textSecondary }]}>
-                                        Based on your average spending from the last 3 months.
-                                    </Text>
-                                    <VibrantButton
-                                        title="Apply All"
-                                        onPress={handleAutoFill}
-                                        style={{ alignSelf: 'flex-start', paddingHorizontal: 24, paddingVertical: 10, height: 40 }}
-                                        textStyle={{ fontSize: 14 }}
+            <DraggableCategoryList
+                key={[...orderedIds].sort().join('|')}
+                categoryIds={orderedIds}
+                onOrderChange={setOrder}
+                itemHeight={108}
+                header={
+                    <View style={styles.intro}>
+                        <View style={[styles.allocateCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                            <Text style={[styles.label, { color: colors.text }]}>Smart allocation</Text>
+                            <Text style={[styles.caption, { color: colors.textSecondary }]}>Enter a whole-number total to fill your visible categories.</Text>
+                            <View style={styles.allocateRow}>
+                                <View style={[styles.amount, styles.allocationAmount, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                                    <Text style={[styles.caption, { color: colors.textSecondary }]}>{currency}</Text>
+                                    <TextInput
+                                        accessibilityLabel="Monthly budget total"
+                                        style={[styles.input, { color: colors.text }]}
+                                        keyboardType="number-pad"
+                                        placeholder="Total amount"
+                                        placeholderTextColor={colors.textSecondary}
+                                        value={allocationInput}
+                                        editable={!saving}
+                                        onChangeText={text => {
+                                            setAllocationInput(text);
+                                            setAllocationError('');
+                                            setAllocationNote('');
+                                        }}
                                     />
-                                </LinearGradient>
+                                </View>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    disabled={saving}
+                                    onPress={handleSmartAllocate}
+                                    style={[styles.allocateButton, { backgroundColor: colors.primary + '18' }]}
+                                >
+                                    <Text style={[styles.label, { color: colors.primary }]}>Allocate</Text>
+                                </Pressable>
                             </View>
+                            {!!(allocationError || allocationNote) && (
+                                <Text accessibilityLiveRegion="polite" style={[styles.caption, { color: allocationError ? colors.error : colors.textSecondary }]}>
+                                    {allocationError || allocationNote}
+                                </Text>
+                            )}
                         </View>
-                    ) : (
-                        <GlassCard style={[styles.autoFillCard, { backgroundColor: colors.primary + '10', borderColor: colors.primary + '30' }]}>
-                            <View style={styles.autoFillHeader}>
-                                <Sparkles color={colors.primary} size={24} />
-                                <Text style={[styles.autoFillTitle, { color: colors.text }]}>Smart Auto-Fill</Text>
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={saving}
+                            onPress={handleAutoFill}
+                            style={[styles.suggestion, { backgroundColor: colors.primary + '12' }]}
+                        >
+                            <Sparkles size={18} color={colors.primary} />
+                            <View style={styles.rowHeading}>
+                                <Text style={[styles.label, { color: colors.primary }]}>Suggest amounts</Text>
+                                <Text style={[styles.caption, { color: colors.textSecondary }]}>Based on the previous 3 months</Text>
                             </View>
-                            <Text style={[styles.autoFillDesc, { color: colors.textSecondary }]}>
-                                Based on your average spending from the last 3 months.
-                            </Text>
-                            <VibrantButton
-                                title="Apply All"
-                                onPress={handleAutoFill}
-                                style={{ alignSelf: 'flex-start', paddingHorizontal: 24, paddingVertical: 10, height: 40 }}
-                                textStyle={{ fontSize: 14 }}
-                            />
-                        </GlassCard>
-                    )}
+                        </Pressable>
+                    </View>
+                }
+                renderItemContent={id => {
+                    const category = getCategoryById(id);
+                    const hidden = hiddenIds.has(id);
+                    const value = valueFor(id);
+                    const canRemove = Number(value) > 0;
 
-                    <DraggableCategoryList
-                        categoryIds={orderedCategories.map(c => c.id)}
-                        onOrderChange={(newOrder) => setCategoryOrder(newOrder)}
-                        itemHeight={136}
-                        renderItemContent={(categoryId) => {
-                            const category = categories.find(c => c.id === categoryId);
-                            if (!category) return null;
-                            const value = localBudgets[category.id] || '';
-
-                            const content = (
-                                <View style={styles.categoryContent}>
-                                    <View style={styles.catHeader}>
-                                        <View style={[styles.iconWrapper, { backgroundColor: category.color + '20' }]}>
-                                            <CategoryIcon name={category.icon} color={category.color} size={24} />
-                                        </View>
-                                        <Text style={[styles.catName, { color: colors.text }]}>{category.label}</Text>
-                                        <Pressable
-                                            style={styles.visibilityToggle}
-                                            onPress={() => {
-                                                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                                toggleCategoryBudgetVisibility(category.id);
-                                            }}
-                                        >
-                                            {hiddenBudgetCategories.includes(category.id) ? (
-                                                <EyeOff color={colors.textSecondary} size={20} />
-                                            ) : (
-                                                <Eye color={colors.textSecondary} size={20} />
-                                            )}
-                                        </Pressable>
-                                    </View>
-                                    <View style={[
-                                        isSkeuomorphic ? styles.skeuoInputWrapper : styles.inputWrapper,
-                                        !isSkeuomorphic && { borderColor: colors.border, backgroundColor: colors.surface },
-                                        isSkeuomorphic && skeuo.inset.dark,
-                                        hiddenBudgetCategories.includes(category.id) && { opacity: 0.5 }
-                                    ]}>
-                                        <View style={isSkeuomorphic ? [styles.skeuoInputInner, skeuo.inset.light] : { flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                                            <Text style={[styles.currencyPrefix, { color: colors.textSecondary }]}>{currency}</Text>
-                                            <TextInput
-                                                style={[styles.input, { color: colors.text }]}
-                                                keyboardType="decimal-pad"
-                                                placeholder="0.00"
-                                                placeholderTextColor={colors.textSecondary + '80'}
-                                                value={value}
-                                                editable={!hiddenBudgetCategories.includes(category.id)}
-                                                onChangeText={(text) => handleAmountChange(text, category.id)}
-                                            />
-                                        </View>
-                                    </View>
+                    return (
+                        <View style={[
+                            styles.card,
+                            { backgroundColor: colors.surface, borderColor: colors.border },
+                            design === 'skeuomorphic' && skeuo.outset.light,
+                        ]}>
+                            <View style={styles.row}>
+                                <View style={[styles.icon, { backgroundColor: category.color + '20' }]}>
+                                    <CategoryIcon name={category.icon} color={category.color} size={18} />
                                 </View>
-                            );
-
-                            if (isSkeuomorphic) {
-                                return (
-                                    <View style={[styles.skeuoCategoryWrapper, skeuo.outset.light]}>
-                                        <View style={[styles.skeuoCategoryInner, skeuo.outset.dark]}>
-                                            <LinearGradient colors={skeuo.surfaceGradient} style={styles.skeuoCategoryContent}>
-                                                {content}
-                                            </LinearGradient>
-                                        </View>
-                                    </View>
-                                );
-                            }
-
-                            return content;
-                        }}
-                    />
-
-                    <View style={{ height: 140 }} />
-                </ScrollView>
-
-                {/* Fixed Total Bottom Bar */}
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoTotalBarWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoTotalBarInner, skeuo.outset.dark]}>
-                            <LinearGradient colors={skeuo.surfaceGradient} style={styles.totalBar}>
-                                <View>
-                                    <Text style={[styles.totalLabel, { color: colors.textSecondary }]}>PROJECTED BUDGET</Text>
-                                    <Text style={[styles.totalAmount, { color: colors.text }]}>{formatCurrency(totalProjected)}</Text>
+                                <View style={styles.rowHeading}>
+                                    <Text style={[styles.label, { color: colors.text }]} numberOfLines={1}>{category.label}</Text>
+                                    {hidden && <Text style={[styles.caption, { color: colors.textSecondary }]}>Hidden from budget</Text>}
                                 </View>
-                                <VibrantButton
-                                    title="Save Budget"
-                                    onPress={handleSave}
-                                    style={{ paddingHorizontal: 24 }}
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`${hidden ? 'Show' : 'Hide'} ${category.label} budget`}
+                                    onPress={() => toggleVisibility(id)}
+                                    disabled={saving}
+                                    style={styles.action}
+                                >
+                                    {hidden ? <EyeOff size={19} color={colors.textSecondary} /> : <Eye size={19} color={colors.textSecondary} />}
+                                </Pressable>
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Remove ${category.label} budget for ${monthName}`}
+                                    disabled={saving || !canRemove}
+                                    onPress={() => Alert.alert(
+                                        `Remove ${category.label} budget?`,
+                                        `This removes the planned amount for ${monthName} when you save. The category and its expenses stay in Splitty.`,
+                                        [
+                                            { text: 'Cancel', style: 'cancel' },
+                                            { text: 'Remove', style: 'destructive', onPress: () => updateDraft(id, '') },
+                                        ]
+                                    )}
+                                    style={[styles.action, !canRemove && styles.inactive]}
+                                >
+                                    <Trash2 size={17} color={canRemove ? colors.error : colors.textSecondary} />
+                                </Pressable>
+                            </View>
+                            <View style={[styles.amount, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                                <Text style={[styles.caption, { color: colors.textSecondary }]}>{currency}</Text>
+                                <TextInput
+                                    accessibilityLabel={`${category.label} budget amount`}
+                                    style={[styles.input, { color: hidden ? colors.textSecondary : colors.text }]}
+                                    keyboardType="decimal-pad"
+                                    placeholder="No budget"
+                                    placeholderTextColor={colors.textSecondary}
+                                    value={value}
+                                    editable={!saving}
+                                    onChangeText={text => {
+                                        const normalized = text.replace(',', '.');
+                                        if (/^\d*(?:\.\d{0,2})?$/.test(normalized)) updateDraft(id, normalized);
+                                    }}
                                 />
-                            </LinearGradient>
+                            </View>
                         </View>
-                    </View>
-                ) : (
-                    <View style={[styles.totalBar, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
-                        <View>
-                            <Text style={[styles.totalLabel, { color: colors.textSecondary }]}>PROJECTED BUDGET</Text>
-                            <Text style={[styles.totalAmount, { color: colors.text }]}>{formatCurrency(totalProjected)}</Text>
-                        </View>
-                        <VibrantButton
-                            title="Save Budget"
-                            onPress={handleSave}
-                            style={{ paddingHorizontal: 24 }}
-                        />
-                    </View>
-                )}
-            </KeyboardAvoidingView>
-        </View>
+                    );
+                }}
+            />
+
+            <View style={[styles.footer, { backgroundColor: colors.surface, borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 14) }]}>
+                <View style={styles.rowHeading}>
+                    <Text style={[styles.caption, { color: colors.textSecondary }]}>Visible budget total</Text>
+                    <Text style={[styles.total, { color: colors.text }]} numberOfLines={1} adjustsFontSizeToFit>{Number.isInteger(projected) ? currency + projected.toLocaleString() : formatCurrency(projected)}</Text>
+                </View>
+                <VibrantButton title={saving ? 'Saving…' : 'Save budget'} onPress={handleSave} disabled={saving} style={styles.save} />
+            </View>
+        </KeyboardAvoidingView>
     );
 }
 
 const styles = StyleSheet.create({
-    safeArea: { flex: 1 },
-    keyboardView: { flex: 1 },
-    container: { padding: 20 },
-    header: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        paddingHorizontal: 20,
-        paddingVertical: 15,
-    },
-    closeButton: { padding: 4 },
-    saveButton: { padding: 4 },
-    headerTitle: { fontSize: 20, fontWeight: '700' },
-    subtitle: { fontSize: 16, marginBottom: 24 },
-    autoFillCard: { padding: 20, marginBottom: 30, borderWidth: 1, borderRadius: 24 },
-    autoFillHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
-    autoFillTitle: { fontSize: 18, fontWeight: '700' },
-    autoFillDesc: { fontSize: 14, lineHeight: 22, marginBottom: 16 },
-    categoriesList: { gap: 24 },
-    categoryContent: { gap: 12 },
-    categoryItem: { gap: 12 },
-    catHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    iconWrapper: { padding: 10, borderRadius: 16 },
-    catName: { fontSize: 18, fontWeight: '600', flex: 1 },
-    visibilityToggle: { padding: 8, marginRight: -8 },
-    inputWrapper: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        borderWidth: 1,
-        borderRadius: 16,
-        paddingHorizontal: 16,
-        height: 56,
-    },
-    currencyPrefix: { fontSize: 18, marginRight: 8 },
-    input: { flex: 1, fontSize: 18, fontWeight: '600', height: '100%' },
-    totalBar: {
-        position: 'absolute',
-        bottom: 0,
-        left: 0,
-        right: 0,
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        paddingHorizontal: 24,
-        paddingTop: 20,
-        paddingBottom: Platform.OS === 'ios' ? 40 : 20,
-        borderTopWidth: 1,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: -4 },
-        shadowOpacity: 0.1,
-        shadowRadius: 12,
-        elevation: 10,
-    },
-    totalLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 1, marginBottom: 4 },
-    totalAmount: { fontSize: 28, fontWeight: '800' },
-    skeuoAutoFillWrapper: {
-        marginBottom: 30,
-        borderRadius: 24,
-    },
-    skeuoAutoFillInner: {
-        borderRadius: 24,
-    },
-    skeuoCategoryWrapper: {
-        marginBottom: 16, // Reduced slightly to account for shadows
-        borderRadius: 24,
-    },
-    skeuoCategoryInner: {
-        borderRadius: 24,
-    },
-    skeuoCategoryContent: {
-        padding: 16,
-        borderRadius: 24,
-    },
-    skeuoInputWrapper: {
-        borderRadius: 24,
-    },
-    skeuoInputInner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 16,
-        height: 50,
-        borderRadius: 16,
-    },
-    skeuoTotalBarWrapper: {
-        position: 'absolute',
-        bottom: 0,
-        left: 0,
-        right: 0,
-    },
-    skeuoTotalBarInner: {
-    }
+    screen: { flex: 1 },
+    caption: { fontSize: 13, lineHeight: 17 },
+    intro: { paddingTop: 16, paddingBottom: 14, gap: 10 },
+    allocateCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 12, gap: 6 },
+    allocateRow: { flexDirection: 'row', alignItems: 'stretch', gap: 8, marginTop: 4 },
+    allocationAmount: { flex: 1 },
+    allocateButton: { minHeight: 44, borderRadius: 10, paddingHorizontal: 14, justifyContent: 'center' },
+    suggestion: { flexDirection: 'row', gap: 10, alignItems: 'center', borderRadius: 14, padding: 12 },
+    card: { gap: 2, borderRadius: 15, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingBottom: 9, paddingTop: 2 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    rowHeading: { flex: 1, minWidth: 0 },
+    label: { fontSize: 15, fontWeight: '700' },
+    icon: { width: 29, height: 29, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
+    action: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    inactive: { opacity: 0.35 },
+    amount: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 37, borderWidth: StyleSheet.hairlineWidth, borderRadius: 9, paddingHorizontal: 10 },
+    input: { flex: 1, paddingVertical: 7, fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] },
+    footer: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
+    total: { fontSize: 24, fontWeight: '700', fontVariant: ['tabular-nums'] },
+    save: { paddingHorizontal: 20 },
 });

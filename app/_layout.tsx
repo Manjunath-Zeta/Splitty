@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Alert, View, Text, AppState, AppStateStatus } from 'react-native';
+import { Platform, useColorScheme, View, Text, AppState, AppStateStatus } from 'react-native';
 import { Stack, useRouter, useSegments, useRootNavigationState } from 'expo-router';
 import { useState } from 'react';
 import { Colors } from '../constants/Colors';
@@ -9,7 +9,7 @@ import { supabase } from '../lib/supabase';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as SplashScreen from 'expo-splash-screen';
-import * as Linking from 'expo-linking';
+import type { Session, AuthChangeEvent } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { normalizePhoneNumber } from '../lib/utils';
 
@@ -39,44 +39,37 @@ export default function RootLayout() {
         initNotifications();
         console.log('RootLayout: Initializing Auth...');
 
-        // Recurring Expenses Check
-        const count = useSplittyStore.getState().checkRecurringExpenses();
-        if (count > 0) {
-            Alert.alert('Recurring Expenses', `${count} new expense(s) have been added based on your schedule.`);
-        }
-
-        const checkPendingPhone = async (currentSession: any) => {
-            if (!currentSession) return;
-            try {
-                const pendingPhone = await AsyncStorage.getItem('pending_phone_number');
-                if (pendingPhone) {
-                    const normalized = normalizePhoneNumber(pendingPhone);
-                    await supabase.from('profiles').update({ phone: normalized }).eq('id', currentSession.user.id);
-                    await AsyncStorage.removeItem('pending_phone_number');
-                    console.log("RootLayout: Applied pending phone number to profile:", normalized);
-                }
-            } catch (e) {
-                console.error("Failed to apply pending phone", e);
+        // Supabase notifies listeners while holding its session lock. Do not
+        // await profile queries here or sign-in can wait on its own completion.
+        const { data: { subscription } } = supabase.auth.onAuthStateChange(
+            (_event: AuthChangeEvent, current: Session | null) => {
+                setSession(current);
+                setIsReady(true);
             }
-        };
-
-        // Auth Initial Session
-        supabase.auth.getSession().then(async ({ data: { session } }: any) => {
-            console.log('RootLayout: Session fetched', !!session);
-            await checkPendingPhone(session);
-            setSession(session);
+        );
+        if (!process.env.EXPO_PUBLIC_SUPABASE_URL || !process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY)
             setIsReady(true);
-        });
+        return () => subscription.unsubscribe();
+    }, [setSession, initNotifications]);
 
-        // Auth Listener
-        const { data: { subscription: authSubscription } } = supabase.auth.onAuthStateChange(async (event: any, session: any) => {
-            console.log(`RootLayout: Auth State Event: ${event}`, !!session);
-            await checkPendingPhone(session);
-            setSession(session);
-        });
-
-        return () => authSubscription.unsubscribe();
-    }, []);
+    // Only web leaves the page during OAuth. Native binds the phone to the
+    // session returned by that particular sign-in attempt.
+    useEffect(() => {
+        const id = session?.user.id;
+        if (Platform.OS !== 'web') {
+            void AsyncStorage.removeItem('pending_phone_number').catch(() => {});
+            return;
+        }
+        if (!id) return;
+        void (async () => {
+            const pending = await AsyncStorage.getItem('pending_phone_number');
+            if (!pending || useSplittyStore.getState().session?.user.id !== id) return;
+            await AsyncStorage.removeItem('pending_phone_number');
+            const { error } = await supabase.from('profiles').update({ phone: normalizePhoneNumber(pending) })
+                .eq('id', id).or('phone.is.null,phone.eq.""');
+            if (error) console.warn('Could not sync profile phone');
+        })().catch(() => console.warn('Could not read pending phone'));
+    }, [session?.user.id]);
 
     // Handle Auth Routing
     useEffect(() => {
@@ -101,7 +94,6 @@ export default function RootLayout() {
         console.log('RootLayout: Testing Redirect Conditions', { session: !!session, inAuthGroup, isAtRoot });
         if (session && (inAuthGroup || isAtRoot)) {
             console.log('RootLayout: AUTHENTICATED REDIRECT -> /(tabs)', { segments });
-            fetchData();
             router.replace('/(tabs)');
         } else if (!session && !inAuthGroup) {
             console.log('RootLayout: UNAUTHENTICATED REDIRECT -> /auth', { segments });
@@ -117,6 +109,7 @@ export default function RootLayout() {
 
         if (session) {
             unsubscribe = subscribeToChanges();
+            void fetchData();
         }
 
         return () => {
@@ -154,6 +147,8 @@ export default function RootLayout() {
         return () => clearInterval(interval);
     }, [session]);
 
+    const scheme = useColorScheme();
+    useEffect(() => useSplittyStore.getState().syncSystem(scheme === 'dark' ? 'dark' : 'light'), [scheme]);
     const appearance = useSplittyStore(state => state.appearance);
     const colors = useSplittyStore(state => state.colors);
     const isDark = appearance === 'dark';
@@ -162,9 +157,9 @@ export default function RootLayout() {
 
     if (!isReady) {
         return (
-            <View style={{ flex: 1, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' }}>
-                <StatusBar style="dark" />
-                <Text style={{ color: '#0F172A', fontWeight: 'bold' }}>Loading Splitty...</Text>
+            <View style={{ flex: 1, backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center' }}>
+                <StatusBar style={isDark ? 'light' : 'dark'} />
+                <Text style={{ color: colors.text, fontWeight: 'bold' }}>Loading Splitty...</Text>
             </View>
         );
     }
@@ -193,6 +188,9 @@ export default function RootLayout() {
                         headerTintColor: colors.primary,
                     }}
                 >
+                    <Stack.Screen name="settings" options={{ headerShown: false }} />
+                    <Stack.Screen name="support" options={{ headerShown: false }} />
+                    <Stack.Screen name="appearance" options={{ headerShown: false }} />
                     <Stack.Screen name="index" options={{ headerShown: false, title: '' }} />
                     <Stack.Screen name="auth" options={{ headerShown: false, title: '' }} />
                     <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

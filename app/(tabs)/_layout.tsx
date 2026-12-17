@@ -1,144 +1,126 @@
+import React from 'react';
 import { Tabs } from 'expo-router';
-import { Home, Users, LayoutGrid, Settings, Wallet } from 'lucide-react-native';
-import { Platform, View, StyleSheet } from 'react-native';
-import { useSplittyStore } from '../../store/useSplittyStore';
-import { Skeuomorphic } from '../../constants/Colors';
+import { View, Pressable, StyleSheet, Text } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
+import { Home, Users, LayoutGrid, PieChart } from 'lucide-react-native';
+import { Action, useDesign } from '../../components/Design';
 
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+const tabs = [
+    { name: 'index', title: 'Home', Icon: Home },
+    { name: 'friends', title: 'Friends', Icon: Users },
+    { name: 'groups', title: 'Groups', Icon: LayoutGrid },
+    { name: 'budgets', title: 'Budgets', Icon: PieChart },
+];
 
 export default function TabsLayout() {
-    const insets = useSafeAreaInsets();
-    const appearance = useSplittyStore(s => s.appearance);
-    const colors = useSplittyStore(s => s.colors);
-    const designPreference = useSplittyStore(s => s.designPreference);
-    const isDark = appearance === 'dark';
-    const isSkeuomorphic = designPreference === 'skeuomorphic';
-    const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
-
+    const { colors, tactile, dark, depth } = useDesign();
     return (
         <Tabs
-            screenOptions={{
-                headerShown: false,
-                tabBarActiveTintColor: colors.primary,
-                tabBarInactiveTintColor: colors.textSecondary,
-                tabBarStyle: isSkeuomorphic ? {
-                    height: 60 + insets.bottom,
-                    paddingBottom: insets.bottom > 0 ? insets.bottom - 8 : 10,
-                    borderTopLeftRadius: 30,
-                    borderTopRightRadius: 30,
-                    backgroundColor: skeuo.background,
-                    borderTopWidth: 0,
-                    ...skeuo.outset.dark,
-                    shadowOffset: { width: 0, height: -10 }, // Shadow upwards since it's at the bottom
-                    shadowRadius: 20,
-                    elevation: 10,
-                } : {
-                    backgroundColor: colors.surface,
-                    borderTopColor: colors.border,
-                    height: (Platform.OS === 'ios' ? 64 : 64) + insets.bottom,
-                    paddingBottom: insets.bottom || 10,
-                },
-                tabBarBackground: isSkeuomorphic ? () => (
-                    <View style={[StyleSheet.absoluteFill, { borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden' }]}>
-                        <LinearGradient
-                            colors={skeuo.surfaceGradient}
-                            style={StyleSheet.absoluteFill}
-                        />
+            screenOptions={{ headerShown: false }}
+            tabBar={({ state, navigation, insets }) => {
+                const activeTab = state.routes[state.index].name;
+                return (
+                    <View style={{ backgroundColor: colors.background }}>
+                        <View
+                            style={{
+                                backgroundColor: colors.surface,
+                                borderTopWidth: 1,
+                                borderColor: colors.border,
+                                paddingTop: tactile ? 10 : 7,
+                                paddingHorizontal: tactile ? 8 : 0,
+                                gap: tactile ? 5 : 0,
+                                paddingBottom: Math.max(8, insets.bottom),
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                borderTopLeftRadius: tactile ? 24 : 0,
+                                borderTopRightRadius: tactile ? 24 : 0,
+                            }}
+                        >
+                            {tabs.map(({ name, title, Icon }, i) => {
+                                const route = state.routes.find((r) => r.name === name)!;
+                                const selected = activeTab === name;
+                                const color = selected ? colors.primary : colors.textSecondary;
+                                return (
+                                    <React.Fragment key={name}>
+                                        {i === 2 && <Action compact />}
+                                        <Pressable
+                                            accessibilityRole="tab"
+                                            accessibilityState={{ selected }}
+                                            onPress={() => {
+                                                const event = navigation.emit({
+                                                    type: 'tabPress',
+                                                    target: route.key,
+                                                    canPreventDefault: true,
+                                                });
+                                                if (tactile && !event.defaultPrevented) {
+                                                    void Haptics.selectionAsync().catch(() => {});
+                                                }
+                                                if (!selected && !event.defaultPrevented) navigation.navigate(name);
+                                            }}
+                                            style={({ pressed }) => [
+                                                styles.tab,
+                                                tactile && !selected && !pressed && {
+                                                    backgroundColor: depth.surface,
+                                                    shadowColor: '#0A0C10',
+                                                    shadowOffset: { width: 0, height: 3 },
+                                                    shadowOpacity: dark ? 0.55 : 0.2,
+                                                    shadowRadius: 3,
+                                                    elevation: 2,
+                                                },
+                                                tactile && pressed && { transform: [{ translateY: 1 }, { scale: 0.97 }] },
+                                            ]}
+                                        >
+                                            {({ pressed }) => {
+                                                const recessed = pressed || selected;
+                                                return (
+                                                    <View style={[
+                                                        styles.tabFace,
+                                                        tactile && {
+                                                            borderWidth: StyleSheet.hairlineWidth,
+                                                            borderTopColor: recessed ? (dark ? '#101216' : '#A8B1BD') : (dark ? '#60646E' : '#FFFFFF'),
+                                                            borderLeftColor: recessed ? (dark ? '#181A20' : '#C1C8D0') : (dark ? '#50545D' : '#FFFFFF'),
+                                                            borderRightColor: recessed ? depth.bezel : (dark ? '#202227' : '#C9CDD4'),
+                                                            borderBottomColor: recessed ? (dark ? '#555962' : '#FFFFFF') : (dark ? '#17191D' : '#B9BFC8'),
+                                                        },
+                                                    ]}>
+                                                        {tactile && (
+                                                            <LinearGradient
+                                                                pointerEvents="none"
+                                                                style={StyleSheet.absoluteFill}
+                                                                colors={recessed
+                                                                    ? (dark ? ['#1C1F25', '#30343D'] : ['#D5DDE8', '#EDF1F6'])
+                                                                    : depth.surfaceGradient}
+                                                            />
+                                                        )}
+                                                        <Icon color={color} size={22} strokeWidth={selected ? 2.5 : 1.9} />
+                                                        <Text style={[styles.tabLabel, { color, fontWeight: selected ? '700' : '500' }]}>
+                                                            {title}
+                                                        </Text>
+                                                    </View>
+                                                );
+                                            }}
+                                        </Pressable>
+                                    </React.Fragment>
+                                );
+                            })}
+                        </View>
                     </View>
-                ) : undefined,
-                tabBarShowLabel: true, // Labels should be visible
-                tabBarLabelStyle: isSkeuomorphic ? {
-                    marginBottom: 8,
-                    fontSize: 10,
-                    fontWeight: '600',
-                } : undefined,
-                tabBarItemStyle: isSkeuomorphic ? {
-                    paddingTop: 4,
-                } : undefined,
+                );
             }}
         >
-            <Tabs.Screen
-                name="index"
-                options={{
-                    title: 'Dashboard',
-                    tabBarIcon: ({ color, size, focused }) => (
-                        <View style={isSkeuomorphic && focused ? [styles.activeTabIconSkeuo, skeuo.inset.dark] : null}>
-                            <View style={isSkeuomorphic && focused ? [styles.activeTabIconInner, skeuo.inset.light] : null}>
-                                <LayoutGrid color={color} size={isSkeuomorphic ? size - 2 : size} />
-                            </View>
-                        </View>
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="friends"
-                options={{
-                    title: 'Friends',
-                    tabBarIcon: ({ color, size, focused }) => (
-                        <View style={isSkeuomorphic && focused ? [styles.activeTabIconSkeuo, skeuo.inset.dark] : null}>
-                            <View style={isSkeuomorphic && focused ? [styles.activeTabIconInner, skeuo.inset.light] : null}>
-                                <Users color={color} size={isSkeuomorphic ? size - 2 : size} />
-                            </View>
-                        </View>
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="groups"
-                options={{
-                    title: 'Groups',
-                    tabBarIcon: ({ color, size, focused }) => (
-                        <View style={isSkeuomorphic && focused ? [styles.activeTabIconSkeuo, skeuo.inset.dark] : null}>
-                            <View style={isSkeuomorphic && focused ? [styles.activeTabIconInner, skeuo.inset.light] : null}>
-                                <Home color={color} size={isSkeuomorphic ? size - 2 : size} />
-                            </View>
-                        </View>
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="budgets"
-                options={{
-                    title: 'Budgets',
-                    tabBarIcon: ({ color, size, focused }) => (
-                        <View style={isSkeuomorphic && focused ? [styles.activeTabIconSkeuo, skeuo.inset.dark] : null}>
-                            <View style={isSkeuomorphic && focused ? [styles.activeTabIconInner, skeuo.inset.light] : null}>
-                                <Wallet color={color} size={isSkeuomorphic ? size - 2 : size} />
-                            </View>
-                        </View>
-                    ),
-                }}
-            />
-            <Tabs.Screen
-                name="settings"
-                options={{
-                    title: 'Settings',
-                    tabBarIcon: ({ color, size, focused }) => (
-                        <View style={isSkeuomorphic && focused ? [styles.activeTabIconSkeuo, skeuo.inset.dark] : null}>
-                            <View style={isSkeuomorphic && focused ? [styles.activeTabIconInner, skeuo.inset.light] : null}>
-                                <Settings color={color} size={isSkeuomorphic ? size - 2 : size} />
-                            </View>
-                        </View>
-                    ),
-                }}
-            />
+            {tabs.map(({ name, title }) => (
+                <Tabs.Screen key={name} name={name} options={{ title }} />
+            ))}
         </Tabs>
     );
 }
 
 const styles = StyleSheet.create({
-    activeTabIconSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        backgroundColor: 'transparent',
+    tab: { flex: 1, minWidth: 0, borderRadius: 14 },
+    tabFace: {
+        borderRadius: 14, overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
+        minHeight: 49, paddingVertical: 4, gap: 3,
     },
-    activeTabIconInner: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    }
+    tabLabel: { fontSize: 11, textAlign: 'center' },
 });

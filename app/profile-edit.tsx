@@ -1,3 +1,4 @@
+import { ScreenHeader } from '../components/ScreenHeader';
 import React, { useState } from 'react';
 import {
     View,
@@ -16,7 +17,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { GlassCard } from '../components/GlassCard';
 import { StyledInput } from '../components/StyledInput';
 import { VibrantButton } from '../components/VibrantButton';
-import { ArrowLeft, User, Mail, Phone } from 'lucide-react-native';
+import { User, Mail, Phone } from 'lucide-react-native';
 
 export default function ProfileEditScreen() {
     const router = useRouter();
@@ -60,23 +61,7 @@ export default function ProfileEditScreen() {
     return (
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
-            <View style={styles.header}>
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                            <Pressable onPress={() => router.back()} style={[styles.backButton, { backgroundColor: skeuo.background }]}>
-                                <ArrowLeft size={24} color={colors.text} />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                    <Pressable onPress={() => router.back()} style={styles.backButton}>
-                        <ArrowLeft size={24} color={colors.text} />
-                    </Pressable>
-                )}
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Edit Profile</Text>
-                <View style={{ width: 44 }} />
-            </View>
+            <ScreenHeader title="Edit Profile" />
 
             <ScrollView contentContainerStyle={styles.container}>
                 <View style={styles.avatarSection}>
@@ -213,24 +198,6 @@ const styles = StyleSheet.create({
     safeArea: {
         flex: 1,
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 16,
-    },
-    backButton: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: {
-        fontSize: 20,
-        fontWeight: '700',
-    },
     container: {
         padding: 20,
     },
@@ -279,12 +246,6 @@ const styles = StyleSheet.create({
     },
     saveButton: {
         marginTop: 20,
-    },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
     },
     skeuoAvatarOuter: {
         borderRadius: 24,

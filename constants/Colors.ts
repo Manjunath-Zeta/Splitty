@@ -3,29 +3,30 @@ export const BasePalettes = {
   light: {
     background: '#FFFFFF',
     surface: '#FFFFFF',
-    text: '#0F172A',
-    textSecondary: '#64748B',
+    text: '#101321',
+    textSecondary: '#5D6577',
     border: '#E2E8F0',
     inputBackground: '#F1F5F9',
-    success: '#10B981',
-    error: '#EF4444',
+    success: '#087C48',
+    error: '#C93835',
   },
   dark: {
-    background: '#0F172A',
-    surface: '#1E293B',
+    background: '#0D0E14',
+    surface: '#1B1C24',
     text: '#F8FAFC',
     textSecondary: '#94A3B8',
     border: '#334155',
     inputBackground: '#334155',
-    success: '#34D399',
-    error: '#F87171',
+    success: '#81E8B5',
+    error: '#FF8179',
   },
 };
 
 // Accent palettes define brand/theme colors (primary, secondary, accent)
 export const AccentPalettes = {
+  teal: { primary: '#007974', secondary: '#14B8A6', accent: '#C93835' },
   classic: {
-    primary: '#6366F1',
+    primary: '#4030B9',
     secondary: '#0891B2',
     accent: '#E11D48',
   },
@@ -45,8 +46,8 @@ export const AccentPalettes = {
     accent: '#FACC15',
   },
   ruby: {
-    primary: '#EF4444',
-    secondary: '#F87171',
+    primary: '#C93835',
+    secondary: '#FF8179',
     accent: '#B91C1C',
   },
   ocean: {
@@ -60,8 +61,8 @@ export const AccentPalettes = {
     accent: '#CA8A04',
   },
   emerald: {
-    primary: '#10B981',
-    secondary: '#34D399',
+    primary: '#087C48',
+    secondary: '#81E8B5',
     accent: '#059669',
   },
   amethyst: {
@@ -90,7 +91,7 @@ export const AccentPalettes = {
     accent: '#C026D3',
   },
   slate: {
-    primary: '#64748B',
+    primary: '#5D6577',
     secondary: '#94A3B8',
     accent: '#475569',
   }
@@ -105,13 +106,24 @@ export type ThemeColors = typeof BasePalettes.light & typeof AccentPalettes.clas
 /**
  * Gets the combined color palette for a given appearance and accent theme.
  */
-export const getThemeColors = (appearance: AppearanceMode, accent: AccentName): ThemeColors => {
+export const getThemeColors = (appearance: AppearanceMode, accent: AccentName, tactile = false): ThemeColors => {
   const base = BasePalettes[appearance] || BasePalettes.light;
   const colors = AccentPalettes[accent] || AccentPalettes.classic;
 
+  const dark = appearance === 'dark';
+  const featured = {
+    classic: ['#4030B9', '#A29AFF'], teal: ['#007974', '#6AE6D5'],
+    sapphire: ['#165CCB', '#80B9FF'], amber: ['#AA490A', '#FFB35F'],
+    rose: ['#BD2459', '#FF82A5'], amethyst: ['#7C30C1', '#CB9CFF'],
+  };
+  const pair = featured[accent as keyof typeof featured];
+  const palette = tactile ? Skeuomorphic[appearance] : null;
   return {
-    ...base,
-    ...colors,
+    ...base, ...colors,
+    background: palette?.background ?? base.background,
+    surface: palette?.surface ?? base.surface,
+    primary: pair ? pair[dark ? 1 : 0] : colors.primary,
+    accent: base.error,
   };
 };
 
@@ -147,8 +159,8 @@ export const GlassTheme = {
  */
 export const Skeuomorphic = {
   light: {
-    background: '#FAFBFC',
-    surface: '#EEF2F8',
+    background: '#E3ECF4',
+    surface: '#F9F8F6',
     text: '#2E3A4A',
     textSecondary: '#6B7788',
     accent: '#4A6CF7',
@@ -156,16 +168,16 @@ export const Skeuomorphic = {
     outset: {
       light: {
         shadowColor: 'rgba(255, 255, 255, 0.9)',
-        shadowOffset: { width: -14, height: -14 },
+        shadowOffset: { width: -3, height: -3 },
         shadowOpacity: 1,
-        shadowRadius: 28,
-        elevation: 28,
+        shadowRadius: 8,
+        elevation: 5,
       },
       dark: {
         shadowColor: 'rgba(0, 0, 0, 0.15)',
-        shadowOffset: { width: 14, height: 14 },
+        shadowOffset: { width: 4, height: 6 },
         shadowOpacity: 1,
-        shadowRadius: 28,
+        shadowRadius: 8,
       }
     },
     // Recession: Dark shadow top-left, Light shadow bottom-right (simulated inner shadow)
@@ -184,7 +196,7 @@ export const Skeuomorphic = {
       }
     },
     bgGradient: ['#E1E6F0', '#E9EEF5'] as const,
-    surfaceGradient: ['#EEF2F8', '#E5EBF5'] as const,
+    surfaceGradient: ['#F9F8F6', '#E6E5E5'] as const,
     bezel: '#D1D9E6',
     radii: {
       card: 24,
@@ -194,24 +206,24 @@ export const Skeuomorphic = {
     }
   },
   dark: {
-    background: '#1A1D23',
-    surface: '#1E232B',
+    background: '#1B1C20',
+    surface: '#34373E',
     text: '#F8FAFC',
     textSecondary: '#94A3B8',
     accent: '#818CF8',
     outset: {
       light: {
         shadowColor: '#2A303C',
-        shadowOffset: { width: -12, height: -12 },
+        shadowOffset: { width: -3, height: -3 },
         shadowOpacity: 0.7,
-        shadowRadius: 24,
-        elevation: 24,
+        shadowRadius: 8,
+        elevation: 5,
       },
       dark: {
         shadowColor: '#0A0C10',
-        shadowOffset: { width: 12, height: 12 },
+        shadowOffset: { width: 4, height: 6 },
         shadowOpacity: 1,
-        shadowRadius: 24,
+        shadowRadius: 8,
       }
     },
     inset: {
@@ -228,8 +240,8 @@ export const Skeuomorphic = {
         shadowRadius: 6,
       }
     },
-    bgGradient: ['#121419', '#1A1D23'] as const,
-    surfaceGradient: ['#1E232B', '#121419'] as const,
+    bgGradient: ['#202227', '#1B1C20'] as const,
+    surfaceGradient: ['#34373E', '#202227'] as const,
     bezel: '#2D343F',
     radii: {
       card: 24,

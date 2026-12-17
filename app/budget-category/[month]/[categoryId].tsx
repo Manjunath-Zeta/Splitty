@@ -1,3 +1,5 @@
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ScreenHeader } from '../../../components/ScreenHeader';
 import React, { useMemo } from 'react';
 import {
     View,
@@ -7,7 +9,7 @@ import {
     Pressable
 } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
-import { ChevronLeft } from 'lucide-react-native';
+import { useBudgetCategories } from '../../../lib/useBudgetCategories';
 import { useSplittyStore } from '../../../store/useSplittyStore';
 import { GlassCard } from '../../../components/GlassCard';
 import { CategoryIcon } from '../../../components/CategoryIcon';
@@ -29,9 +31,11 @@ export default function BudgetCategorySceen() {
     const isDark = appearance === 'dark';
     const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
 
-    const catData = getCategoryById(categoryId);
+    const { resolve } = useBudgetCategories();
+    const canonicalId = resolve(categoryId).id;
+    const catData = getCategoryById(canonicalId);
 
-    const dateObj = new Date(`${month}-01T00:00:00Z`);
+    const dateObj = new Date(`${month}-01T00:00:00`);
     const monthName = dateObj.toLocaleString('default', { month: 'long', year: 'numeric' });
 
     // Filter and map expenses
@@ -41,7 +45,7 @@ export default function BudgetCategorySceen() {
 
         // Filter exact month and category, ignoring settlements
         const filtered = expenses.filter(e => {
-            if (e.isSettlement || e.category !== categoryId) return false;
+            if (e.isSettlement || resolve(e.category).id !== canonicalId) return false;
             const eDate = new Date(e.date);
             return eDate >= startOfMonth && eDate <= endOfMonth;
         });
@@ -49,7 +53,7 @@ export default function BudgetCategorySceen() {
         // Calculate user's specific share for each expense
         return filtered.map(e => {
             let myShare = 0;
-            if (e.splitType === 'unequal' && e.splitDetails) {
+            if (e.splitDetails && Object.keys(e.splitDetails).length) {
                 myShare = e.splitDetails['self'] || 0;
             } else {
                 const totalPeople = (e.splitWith?.length || 0) + 1;
@@ -63,39 +67,14 @@ export default function BudgetCategorySceen() {
         }).filter(e => e.myShare > 0) // Only show if user paid something toward it
             .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()); // Newest first
 
-    }, [expenses, month, categoryId]);
+    }, [expenses, month, canonicalId, resolve]);
 
     const totalSpent = categoryExpenses.reduce((sum, e) => sum + e.myShare, 0);
 
-    const Header = () => (
-        <View style={styles.header}>
-            {isSkeuomorphic ? (
-                <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                    <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                        <Pressable onPress={() => router.back()} style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]}>
-                            <ChevronLeft color={colors.text} size={28} />
-                        </Pressable>
-                    </View>
-                </View>
-            ) : (
-                <Pressable onPress={() => router.back()} style={styles.backButton}>
-                    <ChevronLeft color={colors.text} size={28} />
-                </Pressable>
-            )}
-            <View style={styles.headerTitleContainer}>
-                <View style={[styles.iconWrapper, { backgroundColor: catData.color + '20' }]}>
-                    <CategoryIcon name={catData.icon} color={catData.color} size={32} />
-                </View>
-                <Text style={[styles.headerTitle, { color: colors.text }]}>{catData.label}</Text>
-            </View>
-            <View style={{ width: 44 }} />
-        </View>
-    );
-
     return (
-        <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
+        <SafeAreaProvider style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
-            <Header />
+            <ScreenHeader title={catData.label} />
 
             <ScrollView contentContainerStyle={styles.container}>
                 <View style={styles.summaryContainer}>
@@ -175,31 +154,13 @@ export default function BudgetCategorySceen() {
 
                 <View style={{ height: 40 }} />
             </ScrollView>
-        </View>
+        </SafeAreaProvider>
     );
 }
 
 const styles = StyleSheet.create({
     safeArea: { flex: 1 },
     container: { padding: 20 },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 10,
-    },
-    backButton: { padding: 4 },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitleContainer: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    iconWrapper: { padding: 8, borderRadius: 10 },
-    headerTitle: { fontSize: 20, fontWeight: '700' },
     summaryContainer: { alignItems: 'center', marginVertical: 30 },
     summaryMonth: { fontSize: 16, fontWeight: '600', marginBottom: 8, textTransform: 'uppercase', letterSpacing: 1 },
     summaryTotal: { fontSize: 40, fontWeight: '800', marginBottom: 4 },
@@ -219,12 +180,6 @@ const styles = StyleSheet.create({
     splitText: { fontSize: 11, fontWeight: '600' },
     emptyState: { alignItems: 'center', justifyContent: 'center', padding: 40 },
     emptyText: { fontSize: 16, textAlign: 'center', lineHeight: 24 },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
-    },
     skeuoCardOuter: {
         borderRadius: 28,
     },

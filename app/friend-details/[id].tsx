@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { ScreenHeader } from '../../components/ScreenHeader';
+import React, { useState } from 'react';
 import {
     View,
     Text,
@@ -16,8 +17,7 @@ import {
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { useSplittyStore } from '../../store/useSplittyStore';
 import { GlassCard } from '../../components/GlassCard';
-import { ArrowLeft, Banknote, Trash2, Users, Mail, Phone, ChevronRight, Edit2, X, Camera, Plus } from 'lucide-react-native';
-import { supabase } from '../../lib/supabase';
+import { Banknote, Trash2, Users, Phone, ChevronRight, Edit2, X, Camera, Plus } from 'lucide-react-native';
 import { InitialsAvatar } from '../../components/InitialsAvatar';
 import { CategoryIcon } from '../../components/CategoryIcon';
 import * as Haptics from 'expo-haptics';
@@ -25,13 +25,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { Skeuomorphic } from '../../constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
 import { VibrantButton } from '../../components/VibrantButton';
-
-interface LinkedProfile {
-    email?: string;
-    phone?: string;
-    full_name?: string;
-    avatar_url?: string;
-}
 
 export default function FriendDetailsScreen() {
     const { id } = useLocalSearchParams<{ id: string }>();
@@ -51,27 +44,12 @@ export default function FriendDetailsScreen() {
     const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
 
     const friend = friends.find(f => f.id === id);
-    const [linkedProfile, setLinkedProfile] = useState<LinkedProfile | null>(null);
 
     // Edit Modal State
     const [isEditing, setIsEditing] = useState(false);
     const [editName, setEditName] = useState('');
     const [editAvatarUrl, setEditAvatarUrl] = useState<string | undefined>(undefined);
     const [isSaving, setIsSaving] = useState(false);
-
-    // Fetch linked user's profile (email/phone) if they are a registered user
-    useEffect(() => {
-        if (friend?.linkedUserId) {
-            supabase
-                .from('profiles')
-                .select('email, phone, full_name, avatar_url')
-                .eq('id', friend.linkedUserId)
-                .single()
-                .then(({ data }) => {
-                    if (data) setLinkedProfile(data);
-                });
-        }
-    }, [friend?.linkedUserId]);
 
     // Filter activities involving this friend
     const friendExpenses = expenses.filter(e => {
@@ -93,11 +71,9 @@ export default function FriendDetailsScreen() {
             <>
                 <Stack.Screen options={{ headerShown: false }} />
                 <View style={[styles.safeArea, { backgroundColor: colors.background }]}>
+                    <ScreenHeader title="Friend Details" />
                     <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
                         <Text style={{ color: colors.textSecondary }}>Friend not found.</Text>
-                        <Pressable onPress={() => router.back()} style={{ marginTop: 20 }}>
-                            <Text style={{ color: colors.primary }}>Go Back</Text>
-                        </Pressable>
                     </View>
                 </View>
             </>
@@ -123,34 +99,26 @@ export default function FriendDetailsScreen() {
 
     const handleDeleteFriend = () => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        const expenseCount = friendExpenses.length;
         const hasBalance = friend.balance !== 0;
         const balanceMsg = hasBalance
             ? `\n\n⚠️ You still have an outstanding balance of ${formatCurrency(Math.abs(friend.balance))} with them.`
             : '';
-        const expenseMsg = expenseCount > 0
-            ? `This will also remove ${expenseCount} shared expense${expenseCount > 1 ? 's' : ''} from your activity.`
-            : 'They have no shared expenses with you.';
-
         Alert.alert(
             "Remove Friend",
-            `Remove ${friend.name}?\n\n${expenseMsg}${balanceMsg}`,
+            `Remove ${friend.name}?\n\nSaved expenses will stay in your history.${balanceMsg}`,
             [
                 { text: "Cancel", style: "cancel" },
                 {
                     text: "Remove",
                     style: "destructive",
-                    onPress: () => {
-                        deleteFriend(friend.id);
-                        router.back();
-                    }
+                    onPress: () => void deleteFriend(friend.id).then(() => router.back())
+                        .catch(error => Alert.alert("Could not remove friend", error.message))
                 }
             ]
         );
     };
 
-    const displayEmail = linkedProfile?.email;
-    const displayPhone = linkedProfile?.phone;
+    const displayPhone = friend.phone;
     const isLinked = !!friend.linkedUserId;
 
     const openEditModal = () => {
@@ -204,25 +172,6 @@ export default function FriendDetailsScreen() {
 
     const Content = () => (
         <ScrollView contentContainerStyle={styles.container}>
-            {/* Header */}
-            <View style={styles.header}>
-                {isSkeuomorphic ? (
-                    <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                        <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                            <Pressable onPress={() => router.back()} style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]}>
-                                <ArrowLeft size={24} color={colors.text} />
-                            </Pressable>
-                        </View>
-                    </View>
-                ) : (
-                    <Pressable onPress={() => router.back()} style={styles.backButton}>
-                        <ArrowLeft size={24} color={colors.text} />
-                    </Pressable>
-                )}
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Friend Details</Text>
-                <View style={{ width: 44 }} />
-            </View>
-
             {/* Profile Card */}
             {isSkeuomorphic ? (
                 <View style={[styles.skeuoCardOuter, skeuo.outset.light]}>
@@ -256,26 +205,11 @@ export default function FriendDetailsScreen() {
                             )}
 
                             {/* Contact Info */}
-                            {(displayEmail || displayPhone) && (
+                            {displayPhone && (
                                 <View style={[styles.contactSection, { borderTopColor: colors.border }]}>
-                                    {displayEmail && (
-                                        <Pressable
-                                            style={styles.contactRow}
-                                            onPress={() => Linking.openURL(`mailto:${displayEmail}`)}
-                                        >
-                                            <View style={[styles.contactIcon, { backgroundColor: colors.primary + '15' }]}>
-                                                <Mail size={16} color={colors.primary} />
-                                            </View>
-                                            <View style={{ flex: 1 }}>
-                                                <Text style={[styles.contactLabel, { color: colors.textSecondary }]}>Email</Text>
-                                                <Text style={[styles.contactValue, { color: colors.text }]}>{displayEmail}</Text>
-                                            </View>
-                                            <ChevronRight size={16} color={colors.textSecondary} />
-                                        </Pressable>
-                                    )}
                                     {displayPhone && (
                                         <Pressable
-                                            style={[styles.contactRow, displayEmail && { borderTopWidth: 1, borderTopColor: colors.border }]}
+                                            style={styles.contactRow}
                                             onPress={() => Linking.openURL(`tel:${displayPhone}`)}
                                         >
                                             <View style={[styles.contactIcon, { backgroundColor: colors.success + '15' }]}>
@@ -330,26 +264,11 @@ export default function FriendDetailsScreen() {
                     )}
 
                     {/* Contact Info */}
-                    {(displayEmail || displayPhone) && (
+                    {displayPhone && (
                         <View style={[styles.contactSection, { borderTopColor: colors.border }]}>
-                            {displayEmail && (
-                                <Pressable
-                                    style={styles.contactRow}
-                                    onPress={() => Linking.openURL(`mailto:${displayEmail}`)}
-                                >
-                                    <View style={[styles.contactIcon, { backgroundColor: colors.primary + '15' }]}>
-                                        <Mail size={16} color={colors.primary} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={[styles.contactLabel, { color: colors.textSecondary }]}>Email</Text>
-                                        <Text style={[styles.contactValue, { color: colors.text }]}>{displayEmail}</Text>
-                                    </View>
-                                    <ChevronRight size={16} color={colors.textSecondary} />
-                                </Pressable>
-                            )}
                             {displayPhone && (
                                 <Pressable
-                                    style={[styles.contactRow, displayEmail && { borderTopWidth: 1, borderTopColor: colors.border }]}
+                                    style={styles.contactRow}
                                     onPress={() => Linking.openURL(`tel:${displayPhone}`)}
                                 >
                                     <View style={[styles.contactIcon, { backgroundColor: colors.success + '15' }]}>
@@ -497,6 +416,7 @@ export default function FriendDetailsScreen() {
     return (
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
+            <ScreenHeader title="Friend Details" />
             <Content />
 
             {/* Edit Profile Modal */}
@@ -568,22 +488,6 @@ export default function FriendDetailsScreen() {
 
 const styles = StyleSheet.create({
     safeArea: { flex: 1 },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 16,
-    },
-    backButton: { padding: 4 },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: { fontSize: 18, fontWeight: '700' },
     container: { padding: 20, paddingTop: 0 },
     summaryCard: {
         alignItems: 'center',
@@ -801,12 +705,6 @@ const styles = StyleSheet.create({
         color: '#FFF',
         fontSize: 16,
         fontWeight: '600',
-    },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
     },
     skeuoCardOuter: {
         borderRadius: 24,

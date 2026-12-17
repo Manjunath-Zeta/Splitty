@@ -3,10 +3,10 @@
     "name": "Splitty",
     "slug": "Splitty",
     "scheme": "splitty",
-    "version": "1.0.0",
+    "version": "1.0.21",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "splash": {
       "image": "./assets/splash.png",
@@ -16,7 +16,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.manjunath.splitty.app",
-      "buildNumber": "3",
+      "buildNumber": "24",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Splitty requires camera access so you can easily scan or capture photos of your receipts.",
@@ -46,7 +46,8 @@
       "expo-apple-authentication",
       "expo-secure-store",
       "expo-notifications",
-      "expo-contacts"
+      "expo-contacts",
+      "./plugins/withQuickExpense"
     ],
     "extra": {
       "router": {},

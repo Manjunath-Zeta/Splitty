@@ -1,3 +1,4 @@
+import { ScreenHeader } from '../components/ScreenHeader';
 import React, { useState } from 'react';
 import {
     View,
@@ -13,7 +14,7 @@ import {
 import { useRouter, Stack } from 'expo-router';
 import { useSplittyStore } from '../store/useSplittyStore';
 import { GlassCard } from '../components/GlassCard';
-import { ChevronLeft, Check, User } from 'lucide-react-native';
+import { Check, User } from 'lucide-react-native';
 import { VibrantButton } from '../components/VibrantButton';
 import { Skeuomorphic } from '../constants/Colors';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -35,7 +36,7 @@ export default function SettleUpScreen() {
     const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
 
     // Filter friends with non-zero balances
-    const friendsWithBalances = friends.filter(auth => Math.abs(auth.balance) > 0.01);
+    const friendsWithBalances = friends.filter(auth => Math.round(Math.abs(auth.balance) * 100) > 0);
 
     const handleSelectFriend = (friendId: string, balance: number) => {
         setSelectedFriendId(friendId);
@@ -43,7 +44,9 @@ export default function SettleUpScreen() {
         setIsPaying(balance < 0);
     };
 
-    const handleSettleSubmit = () => {
+    const [saving, setSaving] = React.useState(false);
+    const handleSettleSubmit = async () => {
+        if (saving) return;
         if (!selectedFriendId || !amount) {
             Alert.alert("Error", "Please select a friend and enter an amount.");
             return;
@@ -59,34 +62,17 @@ export default function SettleUpScreen() {
         const receiverId = isPaying ? selectedFriendId : 'self';
 
         try {
-            settleUp(payerId, receiverId, numericAmount);
+            setSaving(true);
+            if (!await settleUp(payerId, receiverId, numericAmount)) return;
             Alert.alert("Success", "Settlement recorded successfully!", [
                 { text: "OK", onPress: () => router.back() }
             ]);
         } catch (error: any) {
             Alert.alert("Error", error.message || "Failed to record settlement.");
+        } finally {
+            setSaving(false);
         }
     };
-
-    const Header = ({ title, onBack }: { title: string; onBack: () => void }) => (
-        <View style={styles.header}>
-            {isSkeuomorphic ? (
-                <View style={[styles.skeuoIconWrapper, skeuo.outset.light]}>
-                    <View style={[styles.skeuoIconInner, skeuo.outset.dark]}>
-                        <Pressable style={[styles.backButtonSkeuo, { backgroundColor: skeuo.background }]} onPress={onBack}>
-                            <ChevronLeft size={28} color={colors.text} />
-                        </Pressable>
-                    </View>
-                </View>
-            ) : (
-                <Pressable style={styles.backButton} onPress={onBack}>
-                    <ChevronLeft size={28} color={colors.text} />
-                </Pressable>
-            )}
-            <Text style={[styles.headerTitle, { color: colors.text }]}>{title}</Text>
-            <View style={{ width: 44 }} />
-        </View>
-    );
 
     if (selectedFriendId) {
         const friend = friends.find(f => f.id === selectedFriendId);
@@ -99,7 +85,7 @@ export default function SettleUpScreen() {
                     style={{ flex: 1 }}
                     behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 >
-                    <Header title="Record Settlement" onBack={() => setSelectedFriendId(null)} />
+                    <ScreenHeader title="Record Settlement" onBack={() => setSelectedFriendId(null)} />
 
                     <ScrollView contentContainerStyle={styles.content}>
                         {isSkeuomorphic ? (
@@ -156,6 +142,8 @@ export default function SettleUpScreen() {
                     <View style={styles.footer}>
                         <VibrantButton
                             title={`Confirm Settlement`}
+                            loading={saving}
+                            disabled={saving}
                             onPress={handleSettleSubmit}
                         />
                     </View>
@@ -167,7 +155,7 @@ export default function SettleUpScreen() {
     return (
         <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
             <Stack.Screen options={{ headerShown: false }} />
-            <Header title="Settle Up" onBack={() => router.back()} />
+            <ScreenHeader title="Settle Up" />
 
             <ScrollView contentContainerStyle={styles.content}>
                 {friendsWithBalances.length === 0 ? (
@@ -254,25 +242,6 @@ export default function SettleUpScreen() {
 
 const styles = StyleSheet.create({
     safeArea: { flex: 1 },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 12,
-    },
-    backButton: { padding: 8, marginLeft: -8 },
-    backButtonSkeuo: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headerTitle: {
-        fontSize: 20,
-        fontWeight: '700',
-    },
     content: {
         padding: 20,
         paddingBottom: 40,
@@ -376,12 +345,6 @@ const styles = StyleSheet.create({
     footer: {
         padding: 24,
         paddingBottom: 110,
-    },
-    skeuoIconWrapper: {
-        borderRadius: 22,
-    },
-    skeuoIconInner: {
-        borderRadius: 22,
     },
     skeuoCardOuter: {
         borderRadius: 24,

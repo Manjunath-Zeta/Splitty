@@ -1,7 +1,8 @@
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ScreenHeader } from '../components/ScreenHeader';
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Alert, TextInput, Modal, KeyboardAvoidingView, Platform, Switch, Pressable } from 'react-native';
-import { useRouter } from 'expo-router';
-import { ChevronLeft, Plus, Trash2, Tag, X, DollarSign, RefreshCw } from 'lucide-react-native';
+import { Plus, Trash2, Tag, X, DollarSign, RefreshCw } from 'lucide-react-native';
 import { useSplittyStore } from '../store/useSplittyStore';
 import { GlassCard } from '../components/GlassCard';
 import { Skeuomorphic } from '../constants/Colors';
@@ -29,7 +30,6 @@ const PRESET_ICONS = [
 ];
 
 export default function ManageCategoriesScreen() {
-    const router = useRouter();
     const colors = useSplittyStore(s => s.colors);
     const appearance = useSplittyStore(s => s.appearance);
     const categories = useSplittyStore(s => s.categories);
@@ -114,19 +114,15 @@ export default function ManageCategoriesScreen() {
     };
 
     return (
-        <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
-            <View style={styles.header}>
-                <Pressable onPress={() => router.back()} style={styles.backButton}>
-                    <ChevronLeft color={colors.text} size={28} />
-                </Pressable>
-                <Text style={[styles.headerTitle, { color: colors.text }]}>Manage Categories</Text>
-                <VibrantButton
-                    onPress={() => setAddModalVisible(true)}
-                    variant="outline"
-                    style={styles.headerAddButton}
-                    leftIcon={<Plus color={colors.primary} size={24} />}
-                />
-            </View>
+        <SafeAreaProvider style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background }]}>
+            <ScreenHeader
+                title="Manage Categories"
+                rightAction={{
+                    label: 'Add category',
+                    icon: <Plus color={colors.primary} size={22} />,
+                    onPress: () => setAddModalVisible(true),
+                }}
+            />
 
             <ScrollView contentContainerStyle={styles.container}>
                 <View style={styles.list}>
@@ -363,21 +359,12 @@ export default function ManageCategoriesScreen() {
                 </KeyboardAvoidingView>
             </Modal >
 
-        </View>
+        </SafeAreaProvider>
     );
 }
 
 const styles = StyleSheet.create({
     safeArea: { flex: 1 },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 20,
-        paddingVertical: 10,
-    },
-    backButton: { padding: 4 },
-    headerTitle: { fontSize: 20, fontWeight: '700' },
     addButton: { padding: 4 },
     container: { padding: 20 },
     list: { gap: 12 },
@@ -492,11 +479,6 @@ const styles = StyleSheet.create({
     saveBtn: {
         marginTop: 12,
         marginBottom: 40,
-    },
-    headerAddButton: {
-        width: 44,
-        height: 44,
-        borderRadius: 18,
     },
     categorySubLabel: {
         fontSize: 13,

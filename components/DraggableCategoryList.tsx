@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, Keyboard } from 'react-native';
+import React, { useState } from 'react';
+import { View, StyleSheet, Keyboard } from 'react-native';
 import Animated, {
     useSharedValue,
     useAnimatedReaction,
@@ -15,13 +15,13 @@ import Animated, {
 import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
 import { GripVertical } from 'lucide-react-native';
 import { useSplittyStore } from '../store/useSplittyStore';
-import { CategoryIcon } from './CategoryIcon';
 
 interface DraggableCategoryProps {
     categoryIds: string[];
     onOrderChange: (newOrder: string[]) => void;
     renderItemContent: (categoryId: string) => React.ReactNode;
     itemHeight?: number;
+    header?: React.ReactNode;
 }
 
 function clamp(value: number, lowerBound: number, upperBound: number) {
@@ -58,7 +58,8 @@ function DraggableItem({
     colors,
     scrollY,
     containerHeight,
-    scrollViewRef
+    scrollViewRef,
+    onOrderChange
 }: {
     id: string;
     initialPosition: number;
@@ -70,6 +71,7 @@ function DraggableItem({
     scrollY: SharedValue<number>;
     containerHeight: number;
     scrollViewRef: AnimatedRef<ScrollView>;
+    onOrderChange: (ids: string[]) => void;
 }) {
     const isDragging = useSharedValue(false);
     const top = useSharedValue(initialPosition * itemHeight);
@@ -130,6 +132,10 @@ function DraggableItem({
                 damping: 18,
                 stiffness: 150
             });
+            if (positions.value[id] !== Math.round(startY.value / itemHeight)) {
+                const order = Object.keys(positions.value).sort((a, b) => positions.value[a] - positions.value[b]);
+                runOnJS(onOrderChange)(order);
+            }
         })
         .onFinalize(() => {
             isDragging.value = false;
@@ -166,7 +172,8 @@ export function DraggableCategoryList({
     categoryIds,
     onOrderChange,
     renderItemContent,
-    itemHeight = 90
+    itemHeight = 90,
+    header
 }: DraggableCategoryProps) {
     const colors = useSplittyStore(s => s.colors);
     const [containerHeight, setContainerHeight] = useState(0);
@@ -181,24 +188,11 @@ export function DraggableCategoryList({
 
     const positions = useSharedValue(initialPositions);
 
-    // Sync state back to parent when dragging finishes naturally
-    useAnimatedReaction(
-        () => positions.value,
-        (currentPos, prevPos) => {
-            if (prevPos && JSON.stringify(currentPos) !== JSON.stringify(prevPos)) {
-                // We cannot call React Native state functions directly from worklets,
-                // so we use a JS callback. But we debounce it slightly so we don't spam.
-                const newOrder = Object.keys(currentPos).sort((a, b) => currentPos[a] - currentPos[b]);
-                runOnJS(onOrderChange)(newOrder);
-            }
-        }
-    );
-
     return (
         <ScrollView
             ref={scrollViewRef}
             style={styles.container}
-            contentContainerStyle={{ height: categoryIds.length * itemHeight + 150 }}
+            contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 24 }}
             scrollEventThrottle={16}
             onScroll={(e) => {
                 scrollY.value = e.nativeEvent.contentOffset.y;
@@ -208,6 +202,7 @@ export function DraggableCategoryList({
             }}
             keyboardShouldPersistTaps="handled"
         >
+            {header}
             <View style={{ height: categoryIds.length * itemHeight, position: 'relative' }}>
                 {categoryIds.map((id) => (
                     <DraggableItem
@@ -221,6 +216,7 @@ export function DraggableCategoryList({
                         scrollY={scrollY}
                         containerHeight={containerHeight}
                         scrollViewRef={scrollViewRef}
+                        onOrderChange={onOrderChange}
                     >
                         {renderItemContent(id)}
                     </DraggableItem>

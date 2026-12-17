@@ -1,518 +1,476 @@
-import React, { useState, useMemo, useCallback } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Alert, RefreshControl } from 'react-native';
-import { GlassCard } from '../../components/GlassCard';
-import { VibrantButton } from '../../components/VibrantButton';
+import React, { useMemo } from 'react';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useSplittyStore } from '../../store/useSplittyStore';
-import { Trash2, Banknote, Plus } from 'lucide-react-native';
-import { CategoryIcon } from '../../components/CategoryIcon';
-import { getCategoryById } from '../../constants/Categories';
-import { Skeuomorphic } from '../../constants/Colors';
-import { LinearGradient } from 'expo-linear-gradient';
-import * as Haptics from 'expo-haptics';
-
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { EmptyState } from '../../components/EmptyState';
-import { Receipt } from 'lucide-react-native';
+import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import { ArrowUpRight, ArrowDownRight, Banknote, Trash2, UserPlus } from 'lucide-react-native';
+import { Image } from 'expo-image';
+import { useSplittyStore, Expense } from '../../store/useSplittyStore';
+import { Action, Ribbon, Surface, useDesign } from '../../components/Design';
+import { InitialsAvatar } from '../../components/InitialsAvatar';
+import { CategoryIcon } from '../../components/CategoryIcon';
+import { useMonthSummary } from '../../lib/useMonthSummary';
+import { memberBalances } from '../../lib/expenseMath';
+
+const art: Record<string, string> = {
+    Utensils: '🍜',
+    Bus: '🚕',
+    Home: '🏠',
+    Wifi: '💡',
+    Clapperboard: '🎬',
+    ShoppingCart: '🛍️',
+    HeartPulse: '🩺',
+    Plane: '✈️',
+    GraduationCap: '🎓',
+    Gift: '🎁',
+};
+
+function Transaction({ expense: e, money }: { expense: Expense; money: (v: number) => string }) {
+    const { colors, tactile } = useDesign();
+    const router = useRouter();
+    const category = useSplittyStore((s) => s.getCategoryById(e.category));
+    const canDelete = useSplittyStore((s) => !e.createdBy || e.createdBy === s.session?.user.id);
+    const payer =
+        useSplittyStore((s) => s.friends.find((f) => f.id === e.payerId)?.name) ?? e.payerName ?? 'Someone';
+    const delta = Object.values(memberBalances([e])).reduce((sum, n) => sum + n, 0);
+    const remove = () =>
+        Alert.alert('Delete expense?', e.description, [
+            { text: 'Cancel', style: 'cancel' },
+            {
+                text: 'Delete',
+                style: 'destructive',
+                onPress: () => useSplittyStore.getState().deleteExpense(e.id),
+            },
+        ]);
+    const row = (
+        <Pressable
+            accessibilityRole="button"
+            onLongPress={canDelete ? remove : undefined}
+            onPress={() => router.push({ pathname: '/add-expense', params: { id: e.id } })}
+        >
+            <Surface
+                radius={15}
+                style={[
+                    styles.row,
+                    {
+                        gap: 12,
+                        minHeight: 62,
+                        paddingVertical: 9,
+                        paddingHorizontal: tactile ? 10 : 0,
+                        borderBottomWidth: tactile ? 1 : StyleSheet.hairlineWidth,
+                        borderBottomColor: colors.border,
+                    },
+                ]}
+            >
+                <View
+                    style={[
+                        styles.icon,
+                        { backgroundColor: (e.isSettlement ? colors.success : category.color) + '20' },
+                    ]}
+                >
+                    {e.isSettlement ? (
+                        <Banknote color={colors.success} />
+                    ) : tactile && art[category.icon] ? (
+                        <Text style={{ fontSize: 25 }}>{art[category.icon]}</Text>
+                    ) : (
+                        <CategoryIcon name={category.icon} size={21} color={category.color} />
+                    )}
+                </View>
+                <View style={{ flex: 1, gap: 3 }}>
+                    <Text numberOfLines={1} style={{ fontWeight: '600', fontSize: 16, color: colors.text }}>
+                        {e.description}
+                    </Text>
+                    <Text numberOfLines={1} style={{ fontSize: 13, color: colors.textSecondary }}>
+                        {e.payerId === 'self' ? 'You' : payer} paid · {money(e.amount)}
+                    </Text>
+                </View>
+                <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    style={[
+                        styles.amount,
+                        {
+                            maxWidth: '38%',
+                            fontSize: 17,
+                            color:
+                                e.isSettlement || !delta
+                                    ? colors.textSecondary
+                                    : delta > 0
+                                      ? colors.success
+                                      : colors.error,
+                        },
+                    ]}
+                >
+                    {e.isSettlement
+                        ? 'Settled'
+                        : delta === 0
+                          ? '—'
+                          : (delta > 0 ? '+' : '−') + money(Math.abs(delta))}
+                </Text>
+            </Surface>
+        </Pressable>
+    );
+    if (!canDelete) return row;
+    return (
+        <Swipeable
+            containerStyle={{ paddingBottom: tactile ? 6 : 0 }}
+            renderRightActions={() => (
+                <Pressable
+                    accessibilityLabel="Delete expense"
+                    onPress={remove}
+                    style={{
+                        width: 66,
+                        backgroundColor: colors.error,
+                        borderRadius: 14,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                    }}
+                >
+                    <Trash2 color="white" size={22} />
+                </Pressable>
+            )}
+        >
+            {row}
+        </Swipeable>
+    );
+}
 
 export default function DashboardScreen() {
     const router = useRouter();
     const insets = useSafeAreaInsets();
-
-    // Granular selectors — component only re-renders when these specific slices change
-    const friends = useSplittyStore(s => s.friends);
-    const expenses = useSplittyStore(s => s.expenses);
-    const deleteExpense = useSplittyStore(s => s.deleteExpense);
-    const colors = useSplittyStore(s => s.colors);
-    const formatCurrency = useSplittyStore(s => s.formatCurrency);
-    const userProfile = useSplittyStore(s => s.userProfile);
-    const fetchData = useSplittyStore(s => s.fetchData);
-    const designPreference = useSplittyStore(s => s.designPreference);
-    const appearance = useSplittyStore(s => s.appearance);
-
-    const isSkeuomorphic = designPreference === 'skeuomorphic';
-    const isDark = appearance === 'dark';
-    const skeuo = isDark ? Skeuomorphic.dark : Skeuomorphic.light;
-
-    const [refreshing, setRefreshing] = useState(false);
-    const getCategory = useSplittyStore(s => s.getCategoryById);
-
-    // Memoized balance summaries
-    const owed = useMemo(() => friends.reduce((acc, f) => f.balance > 0 ? acc + f.balance : acc, 0), [friends]);
-    const owe = useMemo(() => friends.reduce((acc, f) => f.balance < 0 ? acc + Math.abs(f.balance) : acc, 0), [friends]);
-
-    // Memoized recent expense list with pre-computed category to avoid getCategoryById in render
-    const recentExpenses = useMemo(() => {
-        return [...expenses]
-            .filter(e => !e.isPersonal)
-            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-            .slice(0, 5)
-            .map(e => ({ ...e, _category: getCategory(e.category) }));
-    }, [expenses, getCategory]);
-
-    const handleDelete = useCallback((id: string) => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        Alert.alert(
-            "Delete Expense",
-            "Are you sure you want to delete this expense?",
-            [
-                { text: "Cancel", style: "cancel" },
-                {
-                    text: "Delete",
-                    style: "destructive",
-                    onPress: () => deleteExpense(id)
-                }
-            ]
-        );
-    }, [deleteExpense]);
-
-    const getPayerName = useCallback((id: string) => {
-        if (id === 'self') return 'You';
-        return friends.find(f => f.id === id)?.name || 'Someone';
-    }, [friends]);
-
-    const handleRefresh = useCallback(async () => {
-        setRefreshing(true);
-        await fetchData();
-        setRefreshing(false);
-    }, [fetchData]);
-
+    const { colors, tactile, dark } = useDesign();
+    const friends = useSplittyStore((s) => s.friends);
+    const expenses = useSplittyStore((s) => s.expenses);
+    const profile = useSplittyStore((s) => s.userProfile);
+    const currency = useSplittyStore((s) => s.currency);
+    const [refreshing, setRefreshing] = React.useState(false);
+    const now = new Date();
+    const monthKey = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    const month = useMemo(() => new Date(monthKey + '-01T12:00:00'), [monthKey]);
+    const { totalSpent, totalBudget } = useMonthSummary(month, monthKey);
+    const ratio = totalBudget > 0 ? totalSpent / totalBudget : 0;
+    const balances = useMemo(() => Object.values(memberBalances(expenses)), [expenses]);
+    const income = balances.reduce((total, balance) => total + Math.max(0, balance), 0);
+    const debt = balances.reduce((total, balance) => total + Math.max(0, -balance), 0);
+    const net = Math.round((income - debt) * 100) / 100;
+    const money = useMemo(() => {
+        const fmt = new Intl.NumberFormat(currency === 'INR' ? 'en-IN' : 'en-US', {
+            style: 'currency',
+            currency,
+            minimumFractionDigits: 0,
+            maximumFractionDigits: 2,
+        });
+        return (v: number) => fmt.format(v);
+    }, [currency]);
+    const recent = useMemo(
+        () =>
+            expenses
+                .filter((e) => !e.isPersonal)
+                .slice()
+                .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+                .slice(0, 5),
+        [expenses],
+    );
+    const people = useMemo(
+        () => [...friends].sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance)),
+        [friends],
+    );
+    const first = profile.name.trim().split(/\s+/)[0];
+    const greeting =
+        now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening';
+    const title = [styles.title, { color: colors.text }];
+    const muted = { color: colors.textSecondary };
     return (
-        <View style={[styles.safeArea, { backgroundColor: isSkeuomorphic ? skeuo.background : colors.background, paddingTop: insets.top }]}>
+        <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
             <ScrollView
-                contentContainerStyle={[styles.container, { paddingBottom: insets.bottom + 160 }]}
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.page}
                 refreshControl={
                     <RefreshControl
                         refreshing={refreshing}
-                        onRefresh={handleRefresh}
                         tintColor={colors.primary}
+                        onRefresh={async () => {
+                            setRefreshing(true);
+                            try {
+                                await useSplittyStore.getState().fetchData();
+                            } finally {
+                                setRefreshing(false);
+                            }
+                        }}
                     />
                 }
             >
-                <View style={styles.header}>
-                    <Text style={[styles.greeting, { color: colors.text }]}>Hello, {userProfile.name?.split(' ')[0] || 'Manjunath'}!</Text>
-                    <Text style={[styles.subGreeting, { color: colors.textSecondary }]}>
-                        {new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening'}
+                <View style={[styles.row, { gap: 9 }]}>
+                    <Ribbon color={colors.primary} />
+                    <Text
+                        style={{
+                            flex: 1,
+                            color: colors.text,
+                            fontSize: 25,
+                            fontWeight: '800',
+                            letterSpacing: -1,
+                        }}
+                    >
+                        Splitty
                     </Text>
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Profile and settings"
+                        onPress={() => router.push('/settings')}
+                    >
+                        <Surface
+                            radius={22}
+                            style={{
+                                height: 44,
+                                width: 44,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: tactile ? colors.surface : colors.primary + '20',
+                            }}
+                        >
+                            {profile.avatar ? (
+                                <Image
+                                    source={{ uri: profile.avatar }}
+                                    style={{ width: 42, height: 42, borderRadius: 21 }}
+                                />
+                            ) : (
+                                <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text }}>
+                                    {profile.name
+                                        .split(/\s+/)
+                                        .map((s) => s[0])
+                                        .join('')
+                                        .slice(0, 2)
+                                        .toUpperCase() || 'Me'}
+                                </Text>
+                            )}
+                        </Surface>
+                    </Pressable>
                 </View>
-
-                <View style={styles.summaryRow}>
-                    {isSkeuomorphic ? (
-                        <View style={[styles.skeuoSummaryWrapper, skeuo.outset.light]}>
-                            <View style={[styles.skeuoSummaryInner, skeuo.outset.dark]}>
-                                <LinearGradient colors={skeuo.surfaceGradient} style={styles.summaryCardContent}>
-                                    <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>You are owed</Text>
-                                    <Text style={[styles.summaryAmount, { color: colors.success }]}>{formatCurrency(owed)}</Text>
-                                </LinearGradient>
-                            </View>
-                        </View>
-                    ) : (
-                        <GlassCard style={[styles.summaryCard, { backgroundColor: colors.surface }]}>
-                            <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>You are owed</Text>
-                            <Text style={[styles.summaryAmount, { color: colors.success }]}>{formatCurrency(owed)}</Text>
-                        </GlassCard>
-                    )}
-
-                    {isSkeuomorphic ? (
-                        <View style={[styles.skeuoSummaryWrapper, skeuo.outset.light]}>
-                            <View style={[styles.skeuoSummaryInner, skeuo.outset.dark]}>
-                                <LinearGradient colors={skeuo.surfaceGradient} style={styles.summaryCardContent}>
-                                    <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>You owe</Text>
-                                    <Text style={[styles.summaryAmount, { color: colors.accent }]}>{formatCurrency(owe)}</Text>
-                                </LinearGradient>
-                            </View>
-                        </View>
-                    ) : (
-                        <GlassCard style={[styles.summaryCard, { backgroundColor: colors.surface }]}>
-                            <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>You owe</Text>
-                            <Text style={[styles.summaryAmount, { color: colors.accent }]}>{formatCurrency(owe)}</Text>
-                        </GlassCard>
-                    )}
-                </View>
-
-                {(owed > 0 || owe > 0) && (
-                    <View style={styles.breakdownSection}>
-                        {owed > 0 && (
-                            <View style={isSkeuomorphic ? [styles.skeuoBreakdownWrapper, skeuo.outset.light, { marginBottom: owe > 0 ? 16 : 0 }] : null}>
-                                <View style={isSkeuomorphic ? [styles.skeuoBreakdownInner, skeuo.outset.dark] : null}>
-                                    <LinearGradient
-                                        colors={isSkeuomorphic ? skeuo.surfaceGradient : ['transparent', 'transparent']}
-                                        style={[styles.breakdownCard, !isSkeuomorphic && { backgroundColor: colors.surface, marginBottom: owe > 0 ? 16 : 0 }]}
+                <Text style={[title, { fontSize: 22, marginVertical: 12 }]}>
+                    {greeting}
+                    {first ? ', ' + first : ''}
+                </Text>
+                <Surface
+                    radius={25}
+                    style={{ paddingHorizontal: tactile ? 17 : 0, paddingVertical: tactile ? 15 : 7 }}
+                >
+                    <Text
+                        style={{
+                            color: tactile ? colors.text : colors.textSecondary,
+                            fontSize: 16,
+                            fontWeight: '500',
+                        }}
+                    >
+                        Net balance
+                    </Text>
+                    <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        style={[
+                            styles.amount,
+                            { fontSize: 43, letterSpacing: -1.6, color: colors.text, marginVertical: 6 },
+                        ]}
+                    >
+                        {net > 0 ? '+' : ''}
+                        {money(net)}
+                    </Text>
+                    <View
+                        style={{
+                            flexDirection: 'row',
+                            paddingTop: 10,
+                            borderTopWidth: tactile ? 1 : 0,
+                            borderColor: dark ? '#FFFFFF30' : '#00000020',
+                        }}
+                    >
+                        {['You are owed', 'You owe'].map((label, i) => {
+                            const color = i ? colors.error : colors.success;
+                            const Arrow = i ? ArrowDownRight : ArrowUpRight;
+                            return (
+                                <View
+                                    key={label}
+                                    style={[
+                                        styles.row,
+                                        {
+                                            flex: 1,
+                                            gap: 7,
+                                            paddingLeft: i ? 12 : 0,
+                                            borderLeftWidth: i ? 1 : 0,
+                                            borderColor: dark ? '#FFFFFF30' : '#00000020',
+                                        },
+                                    ]}
+                                >
+                                    <View
+                                        style={{
+                                            padding: tactile ? 0 : 4,
+                                            borderRadius: 8,
+                                            backgroundColor: tactile ? 'transparent' : color + '16',
+                                        }}
                                     >
-                                        <Text style={[styles.breakdownTitle, { color: colors.textSecondary }]}>People who owe you</Text>
-                                        {friends
-                                            .filter(f => f.balance > 0)
-                                            .sort((a, b) => b.balance - a.balance)
-                                            .slice(0, 3)
-                                            .map(friend => (
-                                                <Pressable
-                                                    key={friend.id}
-                                                    style={styles.breakdownItem}
-                                                    onPress={() => router.push({ pathname: '/friend-details/[id]', params: { id: friend.id } })}
-                                                >
-                                                    <Text style={[styles.breakdownName, { color: colors.text }]}>{friend.name}</Text>
-                                                    <Text style={[styles.breakdownAmount, { color: colors.success }]}>
-                                                        {formatCurrency(friend.balance)}
-                                                    </Text>
-                                                </Pressable>
-                                            ))}
-                                    </LinearGradient>
-                                </View>
-                            </View>
-                        )}
-
-                        {owe > 0 && (
-                            <View style={isSkeuomorphic ? [styles.skeuoBreakdownWrapper, skeuo.outset.light] : null}>
-                                <View style={isSkeuomorphic ? [styles.skeuoBreakdownInner, skeuo.outset.dark] : null}>
-                                    <LinearGradient
-                                        colors={isSkeuomorphic ? skeuo.surfaceGradient : ['transparent', 'transparent']}
-                                        style={[styles.breakdownCard, !isSkeuomorphic && { backgroundColor: colors.surface }]}
-                                    >
-                                        <Text style={[styles.breakdownTitle, { color: colors.textSecondary }]}>People you owe</Text>
-                                        {friends
-                                            .filter(f => f.balance < 0)
-                                            .sort((a, b) => Math.abs(a.balance) - Math.abs(b.balance))
-                                            .slice(0, 3)
-                                            .map(friend => (
-                                                <Pressable
-                                                    key={friend.id}
-                                                    style={styles.breakdownItem}
-                                                    onPress={() => router.push({ pathname: '/friend-details/[id]', params: { id: friend.id } })}
-                                                >
-                                                    <Text style={[styles.breakdownName, { color: colors.text }]}>{friend.name}</Text>
-                                                    <Text style={[styles.breakdownAmount, { color: colors.accent }]}>
-                                                        {formatCurrency(Math.abs(friend.balance))}
-                                                    </Text>
-                                                </Pressable>
-                                            ))}
-                                    </LinearGradient>
-                                </View>
-                            </View>
-                        )}
-                    </View>
-                )}
-
-
-                <View style={styles.section}>
-                    <View style={styles.sectionHeader}>
-                        <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent Activity</Text>
-                        <Pressable onPress={() => router.push('/activity')}>
-                            <Text style={[styles.seeAll, { color: colors.primary }]}>See All</Text>
-                        </Pressable>
-                    </View>
-
-                    {recentExpenses.length > 0 ? (
-                        isSkeuomorphic ? (
-                            <View style={[styles.skeuoActivityGroupWrapper, skeuo.outset.light]}>
-                                <View style={[styles.skeuoActivityGroupInner, skeuo.outset.dark]}>
-                                    <View style={[styles.skeuoActivityGroupContent, { backgroundColor: skeuo.background }]}>
-                                        {recentExpenses.map((expense: any, index: number) => (
-                                            <React.Fragment key={expense.id}>
-                                                <Pressable
-                                                    onPress={() => router.push({ pathname: '/add-expense', params: { id: expense.id } })}
-                                                    style={styles.activityItem}
-                                                >
-                                                    <View style={[
-                                                        styles.categoryIcon,
-                                                        { backgroundColor: expense.isSettlement ? colors.success + '20' : expense._category.color + '20' }
-                                                    ]}>
-                                                        {expense.isSettlement ? (
-                                                            <Banknote size={20} color={colors.primary} />
-                                                        ) : (
-                                                            <CategoryIcon name={expense._category.icon} size={20} color={expense._category.color} />
-                                                        )}
-                                                    </View>
-                                                    <View style={{ flex: 1, marginLeft: 12 }}>
-                                                        <Text style={[styles.activityDesc, { color: colors.text }]}>{expense.description}</Text>
-                                                        <Text style={[styles.activityDate, { color: colors.textSecondary }]}>
-                                                            {new Date(expense.date).toLocaleDateString()}
-                                                        </Text>
-                                                        <Text style={[styles.paidByText, { color: colors.textSecondary }]}>
-                                                            {getPayerName(expense.payerId)} paid
-                                                        </Text>
-                                                    </View>
-                                                    <View style={styles.activityRight}>
-                                                        <Text style={[styles.activityAmount, { color: colors.text }]}>{formatCurrency(expense.amount)}</Text>
-                                                        <VibrantButton
-                                                            onPress={() => handleDelete(expense.id)}
-                                                            variant="outline"
-                                                            style={styles.deleteButton}
-                                                            leftIcon={<Trash2 size={18} color={colors.error} />}
-                                                        />
-                                                    </View>
-                                                </Pressable>
-                                                {index < recentExpenses.length - 1 && (
-                                                    <View style={[styles.separator, { backgroundColor: colors.border + '20' }]} />
-                                                )}
-                                            </React.Fragment>
-                                        ))}
+                                        <Arrow size={20} color={color} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text
+                                            numberOfLines={1}
+                                            adjustsFontSizeToFit
+                                            style={[muted, { fontSize: 13 }]}
+                                        >
+                                            {label}
+                                        </Text>
+                                        <Text
+                                            numberOfLines={1}
+                                            adjustsFontSizeToFit
+                                            style={[styles.amount, { fontSize: 21, color }]}
+                                        >
+                                            {money(i ? debt : income)}
+                                        </Text>
                                     </View>
                                 </View>
+                            );
+                        })}
+                    </View>
+                </Surface>
+                <View style={[styles.row, { gap: 10, marginVertical: 16 }]}>
+                    <Action kind="activity" />
+                    <Action kind="settle" />
+                </View>
+                <Pressable accessibilityRole="button" onPress={() => router.push('/budgets')}>
+                    <Surface style={{ padding: tactile ? 14 : 0, paddingVertical: tactile ? 12 : 6, gap: 5 }}>
+                        <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                            {month.toLocaleString('en', { month: 'long' })} spending
+                        </Text>
+                        <View style={styles.row}>
+                            <Text
+                                numberOfLines={1}
+                                adjustsFontSizeToFit
+                                style={[styles.amount, { fontSize: 19, color: colors.text, flex: 1 }]}
+                            >
+                                {money(totalSpent)}
+                                {totalBudget > 0 && (
+                                    <Text style={[muted, { fontWeight: '400' }]}>
+                                        {' '}
+                                        of {money(totalBudget)}
+                                    </Text>
+                                )}
+                            </Text>
+                            <Text
+                                style={{
+                                    fontWeight: '600',
+                                    color: ratio > 1 ? colors.error : colors.primary,
+                                }}
+                            >
+                                {totalBudget > 0 ? Math.round(100 * ratio) + '%' : 'Set budget ›'}
+                            </Text>
+                        </View>
+                        {totalBudget > 0 && (
+                            <View
+                                style={{
+                                    height: 11,
+                                    marginTop: 5,
+                                    borderRadius: 8,
+                                    backgroundColor: dark ? '#FFFFFF22' : '#00000012',
+                                }}
+                            >
+                                <View
+                                    style={{
+                                        width: (Math.min(100, Math.max(0, ratio * 100)) +
+                                            '%') as `${number}%`,
+                                        height: 11,
+                                        borderRadius: 8,
+                                        backgroundColor: ratio > 1 ? colors.error : colors.primary,
+                                    }}
+                                />
                             </View>
-                        ) : (
-                            recentExpenses.map((expense: any) => (
-                                <Pressable
-                                    key={expense.id}
-                                    onPress={() => router.push({ pathname: '/add-expense', params: { id: expense.id } })}
+                        )}
+                    </Surface>
+                </Pressable>
+                <View style={[styles.row, styles.section]}>
+                    <Text style={title}>People</Text>
+                    <Pressable
+                        accessibilityLabel="Open friends"
+                        accessibilityRole="button"
+                        onPress={() => router.push('/friends')}
+                        hitSlop={8}
+                    >
+                        <UserPlus size={21} color={colors.primary} />
+                    </Pressable>
+                </View>
+                {people.length ? (
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={{ gap: 12, paddingVertical: 4 }}
+                    >
+                        {people.map((f) => (
+                            <Pressable
+                                key={f.id}
+                                accessibilityRole="button"
+                                onPress={() =>
+                                    router.push({ pathname: '/friend-details/[id]', params: { id: f.id } })
+                                }
+                                style={{ width: 76, alignItems: 'center', gap: 5 }}
+                            >
+                                <Surface radius={34} style={{ padding: tactile ? 2 : 0 }}>
+                                    <InitialsAvatar name={f.name} size={60} avatarUrl={f.avatarUrl} />
+                                </Surface>
+                                <Text
+                                    numberOfLines={1}
+                                    style={{ fontSize: 14, fontWeight: '600', color: colors.text }}
                                 >
-                                    <GlassCard
-                                        style={[
-                                            styles.activityItem,
-                                            { backgroundColor: colors.surface },
-                                            { borderLeftWidth: 3, borderLeftColor: expense.isSettlement ? colors.success : expense._category.color }
-                                        ]}
+                                    {f.name.split(' ')[0]}
+                                </Text>
+                                {f.balance !== 0 && (
+                                    <Text
+                                        numberOfLines={1}
+                                        adjustsFontSizeToFit
+                                        style={{
+                                            fontSize: 12,
+                                            color: f.balance > 0 ? colors.success : colors.error,
+                                        }}
                                     >
-                                        <View style={[
-                                            styles.categoryIcon,
-                                            { backgroundColor: expense.isSettlement ? colors.success + '20' : expense._category.color + '20' }
-                                        ]}>
-                                            {expense.isSettlement ? (
-                                                <Banknote size={20} color={colors.primary} />
-                                            ) : (
-                                                <CategoryIcon name={expense._category.icon} size={20} color={expense._category.color} />
-                                            )}
-                                        </View>
-                                        <View style={{ flex: 1, marginLeft: 12 }}>
-                                            <Text style={[styles.activityDesc, { color: colors.text }]}>{expense.description}</Text>
-                                            <Text style={[styles.activityDate, { color: colors.textSecondary }]}>
-                                                {new Date(expense.date).toLocaleDateString()}
-                                            </Text>
-                                            <Text style={[styles.paidByText, { color: colors.textSecondary }]}>
-                                                {getPayerName(expense.payerId)} paid
-                                            </Text>
-                                        </View>
-                                        <View style={styles.activityRight}>
-                                            <Text style={[styles.activityAmount, { color: colors.text }]}>{formatCurrency(expense.amount)}</Text>
-                                            <VibrantButton
-                                                onPress={() => handleDelete(expense.id)}
-                                                variant="outline"
-                                                style={styles.deleteButton}
-                                                leftIcon={<Trash2 size={18} color={colors.error} />}
-                                            />
-                                        </View>
-                                    </GlassCard>
-                                </Pressable>
-                            ))
-                        )
-                    ) : (
-                        <EmptyState
-                            icon={Receipt}
-                            title="No Activity Yet"
-                            message="When you split bills with friends, they'll show up here."
-                        />
+                                        {f.balance > 0 ? '+' : ''}
+                                        {money(f.balance)}
+                                    </Text>
+                                )}
+                            </Pressable>
+                        ))}
+                    </ScrollView>
+                ) : (
+                    <Pressable onPress={() => router.push('/friends')}>
+                        <Text style={muted}>Add a friend to start splitting expenses.</Text>
+                    </Pressable>
+                )}
+                <View style={[styles.row, styles.section]}>
+                    <Text style={title}>Recent activity</Text>
+                    <Pressable onPress={() => router.push('/activity')} hitSlop={10}>
+                        <Text style={{ fontWeight: '600', fontSize: 15, color: colors.primary }}>
+                            See all
+                        </Text>
+                    </Pressable>
+                </View>
+                <View style={{ gap: tactile ? 5 : 0 }}>
+                    {recent.map((e) => (
+                        <Transaction key={e.id} expense={e} money={money} />
+                    ))}
+                    {!recent.length && (
+                        <Text style={muted}>Shared expenses and settlements will appear here.</Text>
                     )}
                 </View>
-
-
             </ScrollView>
-
-            <VibrantButton
-                onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    router.push('/add-expense');
-                }}
-                style={[styles.fab, isSkeuomorphic && { borderRadius: skeuo.radii.fab }]}
-                leftIcon={<Plus size={32} color={isSkeuomorphic ? colors.primary : "white"} />}
-            />
-        </View >
+        </View>
     );
 }
-
 const styles = StyleSheet.create({
-    safeArea: {
-        flex: 1,
+    row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    page: {
+        paddingHorizontal: 18,
+        paddingTop: 6,
+        paddingBottom: 36,
+        maxWidth: 670,
+        width: '100%',
+        alignSelf: 'center',
     },
-    container: {
-        padding: 20,
-        paddingBottom: 160, // Increased to ensure content scrolls well past FAB
-    },
-    header: {
-        marginBottom: 30,
-        alignItems: 'flex-start',
-    },
-    greeting: {
-        fontSize: 32,
-        fontWeight: '800',
-        letterSpacing: -0.5,
-    },
-    subGreeting: {
-        fontSize: 16,
-        fontWeight: '500',
-        marginTop: 4,
-    },
-    title: {
-        fontSize: 18,
-        fontWeight: '600',
-    },
-    totalAmount: {
-        fontSize: 48,
-        fontWeight: '800',
-        marginTop: 8,
-    },
-    summaryRow: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        marginBottom: 30,
-    },
-    summaryCard: {
-        width: '48%',
-    },
-    summaryCardContent: {
-        padding: 16,
-        borderRadius: 24,
-    },
-    iconContainer: {
-        marginBottom: 12,
-    },
-    summaryLabel: {
-        fontSize: 12,
-        marginBottom: 4,
-    },
-    summaryAmount: {
-        fontSize: 18,
-        fontWeight: '700',
-    },
-    section: {
-        marginBottom: 30,
-    },
-    sectionHeader: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 16,
-    },
-    sectionTitle: {
-        fontSize: 18,
-        fontWeight: '700',
-    },
-    seeAll: {
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    activityCard: {
-        padding: 40,
-    },
-    activityItem: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        padding: 16,
-        marginBottom: 8,
-    },
-    activityRight: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-    },
-    activityDesc: {
-        fontSize: 16,
-        fontWeight: '600',
-    },
-    categoryIcon: {
-        width: 40,
-        height: 40,
-        borderRadius: 20,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    activityDate: {
-        fontSize: 12,
-        marginTop: 4,
-    },
-    activityAmount: {
-        fontSize: 16,
-        fontWeight: '700',
-    },
-    paidByText: {
-        fontSize: 12,
-        marginTop: 4,
-        fontStyle: 'italic',
-    },
-    addButton: {
-        marginBottom: 12,
-    },
-    analyticsButton: {
-        marginBottom: 30,
-        borderColor: 'rgba(150,150,150,0.5)',
-    },
-    breakdownSection: {
-        marginBottom: 30,
-    },
-    breakdownCard: {
-        padding: 16,
-        borderRadius: 24,
-    },
-    breakdownTitle: {
-        fontSize: 13,
-        fontWeight: '600',
-        marginBottom: 12,
-        textTransform: 'uppercase',
-        letterSpacing: 0.5,
-    },
-    breakdownItem: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        paddingVertical: 8,
-        borderBottomWidth: 0.5,
-        borderBottomColor: 'rgba(150,150,150,0.1)',
-    },
-    breakdownName: {
-        fontSize: 16,
-        fontWeight: '500',
-    },
-    breakdownAmount: {
-        fontSize: 16,
-        fontWeight: '700',
-    },
-    deleteButton: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
-    },
-    fab: {
-        position: 'absolute',
-        bottom: 110, // Raised to clear the tab bar and safe area inset
-        right: 24,
-        width: 64,
-        height: 64,
-        borderRadius: 28,
-    },
-    skeuoSummaryWrapper: {
-        width: '48%',
-        borderRadius: 24,
-    },
-    skeuoSummaryInner: {
-        borderRadius: 24,
-    },
-    skeuoActivityWrapper: {
-        marginBottom: 12,
-    },
-    skeuoActivityOuter: {
-        borderRadius: 24,
-    },
-    skeuoActivityInner: {
-        borderRadius: 24,
-    },
-    skeuoBreakdownWrapper: {
-        borderRadius: 24,
-    },
-    skeuoBreakdownInner: {
-        borderRadius: 24,
-    },
-    skeuoActivityGroupWrapper: {
-        borderRadius: 24,
-        marginBottom: 20,
-    },
-    skeuoActivityGroupInner: {
-        borderRadius: 24,
-    },
-    skeuoActivityGroupContent: {
-        borderRadius: 24,
-        overflow: 'hidden',
-    },
-    separator: {
-        height: 1,
-        marginHorizontal: 16,
-    },
+    title: { fontWeight: '700', fontSize: 21, letterSpacing: -0.55 },
+    section: { marginTop: 22, marginBottom: 12 },
+    amount: { fontWeight: '700', fontVariant: ['tabular-nums'] },
+    icon: { width: 41, height: 41, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 });

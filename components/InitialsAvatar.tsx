@@ -2,28 +2,7 @@ import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Image } from 'expo-image';
 import { Star } from 'lucide-react-native';
-import { Colors } from '../constants/Colors';
-
-// Deterministic color from name — same name always gets same color
-const AVATAR_COLORS = [
-    '#6366F1', '#8B5CF6', '#EC4899', '#EF4444',
-    '#F97316', '#EAB308', '#22C55E', '#14B8A6',
-    '#0EA5E9', '#3B82F6',
-];
-
-function getColorForName(name: string): string {
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-        hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
-}
-
-function getInitials(name: string): string {
-    const parts = name.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
+import { useSplittyStore } from '../store/useSplittyStore';
 
 interface InitialsAvatarProps {
     name: string;
@@ -40,9 +19,9 @@ export const InitialsAvatar: React.FC<InitialsAvatarProps> = ({
     fontSize,
     isLocal = false,
 }) => {
-    const bgColor = getColorForName(name);
-    const initials = getInitials(name);
-    const computedFontSize = fontSize ?? Math.round(size * 0.36);
+    const raised = useSplittyStore(s => s.designPreference === 'skeuomorphic');
+    const hash = [...name].reduce((acc, c) => (31 * acc + c.charCodeAt(0)) | 0, 0);
+    const tile = Math.abs(hash) % 8 + (raised ? 8 : 0);
 
     const renderBadge = () => {
         if (!isLocal) return null;
@@ -78,13 +57,11 @@ export const InitialsAvatar: React.FC<InitialsAvatarProps> = ({
 
     return (
         <View style={styles.container}>
-            <View style={[
-                styles.base,
-                { width: size, height: size, borderRadius: size / 2, backgroundColor: bgColor }
-            ]}>
-                <Text style={[styles.initials, { fontSize: computedFontSize }]}>
-                    {initials}
-                </Text>
+            <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden' }}>
+                <Image source={require('../assets/portraits.png')} style={{
+                    width: size * 4, height: size * 4, position: 'absolute',
+                    left: -(tile % 4) * size, top: -Math.floor(tile / 4) * size
+                }} />
             </View>
             {renderBadge()}
         </View>

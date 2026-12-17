@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto';
 import React, { useState, useMemo, useCallback } from 'react';
 import { View, Text, StyleSheet, FlatList, Pressable, Alert, RefreshControl, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -41,20 +42,33 @@ export default function GroupsScreen() {
         setRefreshing(false);
     };
 
-    const handleSaveGroup = () => {
-        if (groupName.trim() && selectedMembers.length > 0) {
+    const [savingGroup, setSavingGroup] = useState(false);
+    const requestId = React.useRef<string | null>(null);
+
+    const handleSaveGroup = async () => {
+        if (savingGroup) return;
+        if (!groupName.trim() || (!editingId && !selectedMembers.length)) {
+            Alert.alert('Group details needed', 'Enter a name and select at least one member.');
+            return;
+        }
+        setSavingGroup(true);
+        try {
             if (editingId) {
-                editGroup(editingId, groupName.trim(), selectedMembers);
+                await editGroup(editingId, groupName.trim(), selectedMembers);
             } else {
-                addGroup(groupName.trim(), selectedMembers);
+                requestId.current ??= Crypto.randomUUID();
+                await addGroup(groupName.trim(), selectedMembers, requestId.current);
             }
             resetForm();
-        } else {
-            Alert.alert('Error', 'Please enter a name and select at least one member');
+        } catch (error) {
+            Alert.alert('Could not save group', error instanceof Error ? error.message : 'Please try again.');
+        } finally {
+            setSavingGroup(false);
         }
     };
 
     const resetForm = () => {
+        requestId.current = null;
         setGroupName('');
         setSelectedMembers([]);
         setShowAdd(false);
@@ -63,7 +77,7 @@ export default function GroupsScreen() {
 
     const handleEdit = (group: any) => {
         setGroupName(group.name);
-        setSelectedMembers(group.members);
+        setSelectedMembers(group.members.filter((member: string) => member !== 'self'));
         setEditingId(group.id);
         setShowAdd(true);
     };
@@ -77,7 +91,7 @@ export default function GroupsScreen() {
                 {
                     text: "Archive",
                     style: "destructive",
-                    onPress: () => deleteGroup(id)
+                    onPress: () => void deleteGroup(id).catch(error => Alert.alert('Could not archive group', error.message))
                 }
             ]
         );
@@ -151,6 +165,7 @@ export default function GroupsScreen() {
                                     <VibrantButton
                                         title="Cancel"
                                         onPress={resetForm}
+                                        disabled={savingGroup}
                                         variant="outline"
                                         style={{ flex: 1 }}
                                         textStyle={{ color: colors.text }}
@@ -158,6 +173,7 @@ export default function GroupsScreen() {
                                     <VibrantButton
                                         title={editingId ? "Update" : "Create"}
                                         onPress={handleSaveGroup}
+                                        loading={savingGroup}
                                         style={{ flex: 1 }}
                                     />
                                 </View>

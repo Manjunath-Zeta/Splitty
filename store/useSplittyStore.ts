@@ -1,4 +1,5 @@
-import { Alert } from 'react-native';
+import { prepareSplit, restoreSplit, calculateBalances } from '../lib/expenseMath';
+import { Alert, Appearance } from 'react-native';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -6,6 +7,7 @@ import { Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { ThemeName, AppearanceMode, AccentName, getThemeColors, ThemeColors, AccentPalettes } from '../constants/Colors';
 import { notificationService } from '../lib/NotificationService';
+import { groupBudgetCategories } from '../lib/budgetAmounts';
 import * as Crypto from 'expo-crypto';
 import { CATEGORIES, Category } from '../constants/Categories';
 
@@ -24,12 +26,6 @@ const mapToRealId = (localId: string, friends: Friend[], sessionUserId: string):
     return friend?.linkedUserId || localId; // Fallback to localId if not linked
 };
 
-const mapToLocalId = (realId: string, friends: Friend[], sessionUserId: string): string => {
-    if (realId === sessionUserId) return 'self';
-    const friend = friends.find(f => f.linkedUserId === realId);
-    return friend?.id || realId; // Fallback to realId if no local friend found
-};
-
 const mapIdsToReal = (ids: string[], friends: Friend[], sessionUserId: string): string[] => {
     return ids.map(id => mapToRealId(id, friends, sessionUserId));
 };
@@ -43,53 +39,27 @@ const mapSplitDetailsToReal = (details: Record<string, number>, friends: Friend[
     return realDetails;
 };
 
-// Helper to map a raw DB expense row to a store Expense object using local friend mapping
-const mapRowToExpense = (e: any, friends: Friend[], userId: string): Expense => {
-    const friendMap = new Map<string, string>();
-    friends.forEach(f => {
-        if (f.linkedUserId) friendMap.set(f.linkedUserId, f.id);
-    });
-
-    const mapRealToLocal = (realId: string | null): string => {
-        if (!realId || realId === userId) return 'self';
-        return friendMap.get(realId) || realId;
-    };
-
-    const localPayerId = mapRealToLocal(e.payer_id);
-    let localSplitWith: string[] = [];
-    let localSplitDetails: Record<string, number> = {};
-
-    // Use split_with and split_details from the payload if available (they should be)
-    localSplitWith = (e.split_with || [])
-        .map((realId: string) => mapRealToLocal(realId));
-
-    if (e.split_details) {
-        Object.entries(e.split_details).forEach(([realId, amount]) => {
-            localSplitDetails[mapRealToLocal(realId)] = Number(amount);
-        });
+// Both realtime and fetchData use the same participant snapshot.
+function mapRowToExpense(e: ExpenseRow, friends: Friend[], userId: string, groups: Group[]): Expense {
+    const local = (id: string) => id === userId ? 'self' : friends.find(f => f.linkedUserId === id)?.id ?? id;
+    const details: Record<string, number> = {};
+    for (const row of e.expense_participants ?? []) {
+        const id = row.profile_id ?? row.friend_id;
+        if (id) details[local(id)] = Number(row.amount);
     }
-
-    return {
-        id: e.id,
-        description: e.description,
-        amount: Number(e.amount),
-        payerId: localPayerId,
-        payerName: e.payer_name || undefined,
-        groupId: e.group_id || undefined,
-        splitWith: localSplitWith,
-        date: e.date,
-        splitType: e.split_type,
-        splitDetails: localSplitDetails,
-        category: e.category,
-        isSettlement: e.is_settlement as boolean,
-        isPersonal: e.is_personal || false,
-        createdBy: e.created_by || undefined,
-        billUrl: e.bill_url || undefined
-    };
-};
-
-// Module-level variable for debouncing fetchData
-let fetchDataTimeout: NodeJS.Timeout | null = null;
+    for (const [id, value] of Object.entries(e.split_details ?? {})) details[local(id)] = Number(value);
+    const named = friends.filter(f => f.name === e.payer_name);
+    const payer = e.payer_id ?? e.payer_friend_id ?? (named.length === 1 ? named[0].id : null);
+    return restoreSplit({
+        id: e.id, description: e.description, amount: Number(e.amount),
+        payerId: payer ? local(payer) : 'unknown',
+        payerName: e.payer_name ?? undefined, groupId: e.group_id ?? undefined,
+        splitWith: (e.split_with ?? []).map(local).filter(id => id !== 'self'),
+        date: e.date, splitType: e.split_type, splitDetails: details, category: e.category,
+        isSettlement: !!e.is_settlement, isPersonal: !!e.is_personal, tags: e.tags ?? [],
+        createdBy: e.created_by ?? undefined, billUrl: e.bill_url ?? undefined
+    }, groups.find(g => g.id === e.group_id)?.members);
+}
 
 // --------------------------
 
@@ -136,6 +106,8 @@ export interface MonthlyBudget {
 export type Frequency = 'daily' | 'weekly' | 'monthly';
 
 export interface RecurringExpense {
+    isPersonal?: boolean;
+    tags?: string[];
     id: string;
     description: string;
     amount: number;
@@ -191,7 +163,19 @@ export interface FriendRow {
     avatar_url: string | null;
 }
 
+type ProfileDisplay = Pick<ProfileRow, 'id' | 'full_name' | 'avatar_url'>;
+
+async function loadProfileDisplay(ids: string[]): Promise<ProfileDisplay[] | null> {
+    const result = await supabase.rpc('get_profile_display', { profile_ids: ids }).returns();
+    if (result.error?.code !== 'PGRST202') return result.data;
+    // Older deployments may still serve these display fields through the profiles table.
+    const { data } = await supabase.from('profiles').select('id, full_name, avatar_url').in('id', ids).returns();
+    return data;
+}
+
 export interface ExpenseRow {
+    payer_friend_id?: string;
+    tags?: string[];
     id: string;
     description: string;
     amount: number;
@@ -253,6 +237,10 @@ export interface CategoryRow {
 }
 
 export interface RecurringExpenseRow {
+    payer_friend_id?: string;
+    is_personal?: boolean;
+    bill_url?: string;
+    tags?: string[];
     id: string;
     description: string;
     amount: number;
@@ -283,8 +271,97 @@ export interface UserProfile {
     avatar?: string;
 }
 
+type DisplayMode = 'system' | AppearanceMode;
+type Design = 'existing' | 'skeuomorphic';
+type Selection = { displayMode: DisplayMode; designPreference: Design; accent: AccentName };
+
+function resolveStyle(selection: Selection, system = Appearance?.getColorScheme?.()) {
+    const appearance = selection.displayMode === 'system'
+        ? (system === 'dark' ? 'dark' : 'light') : selection.displayMode;
+    return {
+        displayMode: selection.displayMode, designPreference: selection.designPreference, accent: selection.accent,
+        appearance, isDarkMode: appearance === 'dark',
+        colors: getThemeColors(appearance, selection.accent, selection.designPreference === 'skeuomorphic')
+    };
+}
+
+let styleRevision = 0;
+let profilePreferenceQueue = Promise.resolve();
+let budgetPreferenceRevision = 0;
+let pendingBudgetPreferenceUser: string | undefined;
+let pendingStyleUser: string | undefined;
+
+function saveBudgetPreferences(get: () => SplittyState) {
+    const { session, categoryOrder, hiddenBudgetCategories } = get();
+    const userId = session?.user.id;
+    const revision = ++budgetPreferenceRevision;
+    if (!userId) return;
+
+    pendingBudgetPreferenceUser = userId;
+    profilePreferenceQueue = profilePreferenceQueue.then(async () => {
+        if (revision !== budgetPreferenceRevision || get().session?.user.id !== userId) return;
+        const { data, error } = await supabase.from('profiles').select('preferences').eq('id', userId).single();
+        if (error || !data) throw error ?? new Error('Missing profile');
+        if (revision !== budgetPreferenceRevision || get().session?.user.id !== userId) return;
+        const result = await supabase.from('profiles').update({ preferences: {
+            ...data.preferences, category_order: categoryOrder, hidden_categories: hiddenBudgetCategories
+        } }).eq('id', userId);
+        if (result.error) throw result.error;
+        if (revision === budgetPreferenceRevision) pendingBudgetPreferenceUser = undefined;
+    }).catch(() => {
+        if (revision === budgetPreferenceRevision && get().session?.user.id === userId) {
+            Alert.alert('Budget view saved locally', 'Change the category order or visibility again once online to sync it.');
+        }
+    });
+}
+
+function emptyAccountData() {
+    return {
+        friends: [], groups: [], expenses: [], recurringExpenses: [], budgets: [],
+        activities: [], categories: CATEGORIES, categoryOrder: [], hiddenBudgetCategories: [],
+        unknownFriendNames: {}, budgetAlertsSent: {}, userProfile: { name: '', email: '' },
+    };
+}
+
+async function saveGroup(
+    get: () => SplittyState,
+    set: (update: (state: SplittyState) => Partial<SplittyState>) => void,
+    id: string,
+    name: string,
+    members: string[],
+    editing: boolean,
+) {
+    const userId = get().session?.user.id;
+    if (!userId) throw new Error('Sign in before saving a group.');
+    const { data, error } = await supabase.rpc('save_group', {
+        group_key: id, group_name: name, member_ids: members.filter(member => member !== 'self'), editing,
+    });
+    if (error) throw new Error(error.message);
+    if (!data || get().session?.user.id !== userId) throw new Error('Could not confirm the group save.');
+
+    const saved = data as { id: string; name: string; registered: string[]; local_contacts: string[] };
+    set(state => {
+        const memberIds = saved.registered.map(profileId => profileId === userId
+            ? 'self'
+            : state.friends.find(friend => friend.linkedUserId === profileId)?.id ?? profileId);
+        const previous = state.groups.find(group => group.id === saved.id);
+        const group = {
+            id: saved.id, name: saved.name,
+            members: [...new Set([...memberIds, ...saved.local_contacts])],
+            balance: previous?.balance ?? 0,
+        };
+        return { groups: previous
+            ? state.groups.map(item => item.id === group.id ? group : item)
+            : [...state.groups, group] };
+    });
+}
+
 interface SplittyState {
+    displayMode: DisplayMode;
+    syncSystem: (mode: AppearanceMode) => void;
+    updateStyle: (patch: Partial<Selection>) => void;
     session: Session | null;
+    cachedAccountId: string | null;
     friends: Friend[];
     groups: Group[];
     expenses: Expense[];
@@ -300,27 +377,32 @@ interface SplittyState {
     updateCategory: (id: string, updates: Partial<Category>, applyToAllMonths?: boolean) => void;
     deleteCategory: (categoryId: string) => void;
     getCategoryById: (categoryId: string) => Category;
-    setCategoryBudget: (month: string, categoryId: string, amount: number) => void;
-    autoFillBudget: (month: string) => void;
-    addExpense: (expense: Omit<Expense, 'id' | 'date'>) => void;
+    saveMonthBudget: (month: string, changes: Record<string, number>) => Promise<void>;
+    getMonthBudgetHistory: (month: string) => Record<string, number>;
+    suggestMonthBudget: (month: string) => Record<string, number>;
+    addExpense: (expense: Omit<Expense, 'id' | 'date'>, options?: {
+        frequency?: Frequency;
+        occurrence?: RecurringExpense;
+        editId?: string;
+        requestId?: string;
+    }) => Promise<boolean>;
     deleteExpense: (id: string) => Promise<void>;
-    editExpense: (id: string, updatedExpense: Omit<Expense, 'id' | 'date'>) => void;
-    addRecurringExpense: (expense: Omit<RecurringExpense, 'id' | 'nextDueDate' | 'active'>) => void;
-    deleteRecurringExpense: (id: string) => void;
-    checkRecurringExpenses: () => number; // Returns number of created expenses
+    editExpense: (id: string, updates: Omit<Expense, 'id' | 'date'>) => Promise<boolean>;
+    deleteRecurringExpense: (id: string) => Promise<void>;
+    checkRecurringExpenses: () => Promise<number>;
     addFriend: (name: string, linkedUserId?: string, phone?: string) => Promise<string>;
     editFriend: (id: string, name: string, avatarUrl?: string) => Promise<void>;
-    addGroup: (name: string, members: string[]) => void;
-    deleteFriend: (id: string) => void;
-    deleteGroup: (id: string) => void;
-    editGroup: (id: string, name: string, members: string[]) => void;
+    addGroup: (name: string, members: string[], requestId: string) => Promise<void>;
+    deleteFriend: (id: string) => Promise<void>;
+    deleteGroup: (id: string) => Promise<void>;
+    editGroup: (id: string, name: string, members: string[]) => Promise<void>;
     userProfile: UserProfile;
     updateUserProfile: (profile: Partial<UserProfile>) => void;
     clearData: () => void;
     theme: ThemeName; // Deprecated: use accent instead
     setTheme: (theme: ThemeName) => void;
     appearance: AppearanceMode;
-    setAppearance: (mode: AppearanceMode) => void;
+    setAppearance: (mode: DisplayMode) => void;
     accent: AccentName;
     setAccent: (accent: AccentName) => void;
     isDarkMode: boolean;
@@ -330,7 +412,7 @@ interface SplittyState {
     setCurrency: (currency: string) => void;
     getCurrencySymbol: () => string;
     formatCurrency: (amount: number) => string;
-    settleUp: (payerId: string, receiverId: string, amount: number) => void;
+    settleUp: (payerId: string, receiverId: string, amount: number, groupId?: string) => Promise<boolean>;
     signOut: () => Promise<void>;
     subscribeToChanges: () => () => void;
     // Notifications
@@ -352,77 +434,11 @@ interface SplittyState {
     uploadBill: (uri: string) => Promise<string | null>;
 }
 
-const calculateBalances = (expenses: Expense[], friends: Friend[], groups: Group[]) => {
-    // 1. Reset balances
-    const newFriends = friends.map(f => ({ ...f, balance: 0 }));
-    const newGroups = groups.map(g => ({ ...g, balance: 0 }));
-
-    // 2. Iterate expenses
-    expenses.forEach(expense => {
-        let participants: string[] = [];
-        if (expense.groupId) {
-            const group = newGroups.find(g => g.id === expense.groupId);
-            if (group) participants = [...group.members];
-        } else if (expense.splitWith) {
-            participants = [...expense.splitWith];
-        }
-
-        const amounts: { [id: string]: number } = {};
-        // Prefer stored splitDetails when available (covers both equal and unequal splits
-        // loaded from DB via expense_participants). Only recalculate if splitDetails is empty.
-        const hasStoredDetails = expense.splitDetails && Object.keys(expense.splitDetails).length > 0;
-        if (hasStoredDetails) {
-            Object.assign(amounts, expense.splitDetails);
-        } else {
-            const totalPeople = participants.length + 1; // + Self
-            const splitAmount = expense.amount / totalPeople;
-            amounts['self'] = splitAmount;
-            participants.forEach(p => amounts[p] = splitAmount);
-        }
-
-        if (expense.payerId === 'self') {
-            // User paid -> Friends owe User
-            participants.forEach(friendId => {
-                const amountOwed = amounts[friendId] || 0;
-                if (amountOwed > 0) {
-                    const friend = newFriends.find(f => f.id === friendId);
-                    if (friend) {
-                        friend.balance += amountOwed;
-                    }
-                }
-            });
-
-            if (expense.groupId) {
-                const group = newGroups.find(g => g.id === expense.groupId);
-                if (group) {
-                    const ownShare = amounts['self'] || 0;
-                    group.balance += (expense.amount - ownShare);
-                }
-            }
-        } else {
-            // Friend paid -> User owes Friend
-            const payer = newFriends.find(f => f.id === expense.payerId);
-            if (payer) {
-                const myShare = amounts['self'] || 0;
-                payer.balance -= myShare;
-
-                if (expense.groupId) {
-                    const group = newGroups.find(g => g.id === expense.groupId);
-                    if (group) {
-                        group.balance -= myShare;
-                    }
-                }
-            }
-        }
-    });
-
-    return { friends: newFriends, groups: newGroups };
-};
-
 export const useSplittyStore = create<SplittyState>()(
     persist(
         (set, get) => ({
             session: null,
+            cachedAccountId: null,
             friends: [],
             groups: [],
             expenses: [],
@@ -437,472 +453,387 @@ export const useSplittyStore = create<SplittyState>()(
             dashboardViewPreference: 'list',
             isRolloverEnabled: false,
             currency: 'USD',
-            accent: 'classic',
-            appearance: 'light',
+            ...resolveStyle({ displayMode: 'system', designPreference: 'skeuomorphic', accent: 'teal' }),
             userProfile: { name: '', email: '' },
             budgetAlertsSent: {},
-            designPreference: 'existing',
             theme: 'light',
-            isDarkMode: false,
-            colors: getThemeColors('light', 'classic'),
-            setSession: (session) => set({ session }),
+            setSession: (session) => set(state => {
+                const cachedAccountId = session?.user.id ?? null;
+                return state.cachedAccountId === cachedAccountId && cachedAccountId !== null
+                    ? { session }
+                    : { ...emptyAccountData(), session, cachedAccountId };
+            }),
             fetchData: async () => {
-                if (get().isRefreshing) return;
-                console.log('🚀 fetchData started...');
-                set({ isRefreshing: true });
-                const { session } = get();
-                if (!session?.user) {
-                    console.log('⚠️ No session found in fetchData');
-                    return;
-                }
-
+                const beforeStyle = styleRevision;
+                const beforeBudgetPreference = budgetPreferenceRevision;
+                const { session, isRefreshing, expenses: beforeRefresh, friends: beforeFriends, groups: beforeGroups, budgets: budgetsBeforeRefresh } = get();
+                if (!session?.user || isRefreshing) return;
                 const userId = session.user.id;
-
-                // Fallback: Populate from session metadata first
-                const meta = session.user.user_metadata;
-                let userProfile: UserProfile = {
-                    name: meta?.full_name || meta?.name || 'New User',
-                    email: session.user.email || '',
-                    avatar: meta?.avatar_url || meta?.picture || '',
-                    phone: session.user.phone || ''
-                };
-
-                // Parallelize fetching for better performance
-                const [profileRes, friendsRes, expensesRes, groupsRes, activitiesRes, categoriesRes, recurringRes, budgetsRes] = await Promise.all([
-                    supabase.from('profiles').select('*').eq('id', userId).single(),
-                    supabase.from('friends').select('*').eq('user_id', userId).order('name').returns(),
-                    // Fetch expenses AND their participants in one go
-                    supabase.from('expenses').select(`
-                        *,
-                        expense_participants (
-                            profile_id,
-                            friend_id,
-                            amount
-                        )
-                    `).order('date', { ascending: false }).returns(),
-                    // Fetch Groups Logic: Get memberships -> Get Groups -> Get All Members
-                    (async () => {
-                        const { data: myMemberships } = await supabase.from('group_members').select('group_id').eq('user_id', userId).returns() as { data: GroupMemberRow[] | null };
-                        const myGroupIds = myMemberships?.map((m: GroupMemberRow) => m.group_id) || [];
-
-                        if (myGroupIds.length === 0) return { groups: [] as GroupRow[], members: [] as GroupMemberRow[] };
-
-                        const { data: groups } = await supabase.from('groups').select('*').in('id', myGroupIds).order('created_at', { ascending: false }).returns() as { data: GroupRow[] | null };
-                        const { data: members } = await supabase.from('group_members').select('*').in('group_id', myGroupIds).returns() as { data: GroupMemberRow[] | null };
-                        return { groups: groups || [], members: members || [] };
-                    })(),
-                    // Fetch Activity Logs
-                    supabase.from('activity_logs').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(50).returns(),
-                    // Fetch User Categories
-                    supabase.from('categories').select('*').eq('user_id', userId).order('created_at', { ascending: true }).returns(),
-                    // Fetch Recurring Expenses
-                    supabase.from('recurring_expenses').select('*').eq('user_id', userId).order('created_at', { ascending: false }).returns(),
-                    // Fetch Monthly Budgets
-                    supabase.from('monthly_budgets').select('*').eq('user_id', userId).returns()
-                ]);
-
-                // 1. Handle Profile & Preferences
-                const { data: profileData, error: profileError } = profileRes;
-                let preferences = {
-                    is_rollover_enabled: false,
-                    currency: 'USD',
-                    design_preference: 'existing',
-                    category_order: [] as string[],
-                    hidden_categories: [] as string[],
-                    accent: 'classic' as AccentName,
-                    notifications_enabled: true,
-                    dashboard_view: 'list' as 'tree' | 'list',
-                    unknown_friend_names: {} as Record<string, string>,
-                };
-
-                if (!profileError && profileData) {
-                    userProfile = {
-                        name: profileData.full_name || meta?.full_name || meta?.name || 'New User',
-                        email: profileData.email || session.user.email || '',
-                        avatar: profileData.avatar_url || meta?.avatar_url || meta?.picture || '',
-                        phone: profileData.phone || ''
+                set({ isRefreshing: true });
+                try {
+                    // Fallback: Populate from session metadata first
+                    const meta = session.user.user_metadata;
+                    let userProfile: UserProfile = {
+                        name: meta?.full_name || meta?.name || 'New User',
+                        email: session.user.email || '',
+                        avatar: meta?.avatar_url || meta?.picture || '',
+                        phone: session.user.phone || ''
                     };
-                    if (profileData.preferences) {
-                        preferences = { ...preferences, ...profileData.preferences };
+
+                    // Parallelize fetching for better performance
+                    const [profileRes, friendsRes, expensesRes, groupsRes, activitiesRes, categoriesRes, recurringRes, budgetsRes] = await Promise.all([
+                        supabase.from('profiles').select('*').eq('id', userId).single(),
+                        supabase.from('friends').select('*').eq('user_id', userId).order('name').returns(),
+                        // Fetch expenses AND their participants in one go
+                        supabase.from('expenses').select(`
+                            *,
+                            expense_participants (
+                                profile_id,
+                                friend_id,
+                                amount
+                            )
+                        `).order('date', { ascending: false }).returns(),
+                        // Fetch Groups Logic: Get memberships -> Get Groups -> Get All Members
+                        (async () => {
+                            const { data: myMemberships, error: myMembershipsError } = await supabase.from('group_members').select('group_id').eq('user_id', userId).returns() as { error: unknown; data: GroupMemberRow[] | null };
+                            if (myMembershipsError) throw myMembershipsError;
+                            const myGroupIds = myMemberships?.map((m: GroupMemberRow) => m.group_id) || [];
+
+                            if (myGroupIds.length === 0) return { groups: [] as GroupRow[], members: [] as GroupMemberRow[], localMembers: [] as { group_id: string; friend_id: string }[] };
+
+                            const { data: groups, error: groupsError } = await supabase.from('groups').select('*').in('id', myGroupIds).order('created_at', { ascending: false }).returns() as { error: unknown; data: GroupRow[] | null };
+                            if (groupsError) throw groupsError;
+                            const { data: members, error: membersError } = await supabase.from('group_members').select('*').in('group_id', myGroupIds).returns() as { error: unknown; data: GroupMemberRow[] | null };
+                            if (membersError) throw membersError;
+                            const { data: localMembers, error: localError } = await supabase.from('group_local_members')
+                                .select('group_id,friend_id').in('group_id', myGroupIds).returns() as {
+                                    data: { group_id: string; friend_id: string }[] | null; error: unknown;
+                                };
+                            if (localError) throw localError;
+                            return { groups: groups || [], members: members || [], localMembers: localMembers || [] };
+                        })(),
+                        // Fetch Activity Logs
+                        supabase.from('activity_logs').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(50).returns(),
+                        // Fetch User Categories
+                        supabase.from('categories').select('*').eq('user_id', userId).order('created_at', { ascending: true }).order('id').returns(),
+                        // Fetch Recurring Expenses
+                        supabase.from('recurring_expenses').select('*').eq('user_id', userId).order('created_at', { ascending: false }).returns(),
+                        // Fetch Monthly Budgets
+                        supabase.from('monthly_budgets').select('*').eq('user_id', userId).returns()
+                    ]);
+
+                    // 1. Handle Profile & Preferences
+                    const { data: profileData, error: profileError } = profileRes;
+                    let preferences = {
+                        is_rollover_enabled: false,
+                        currency: 'USD',
+                        design_preference: 'skeuomorphic',
+                        display_mode: 'system',
+                        category_order: [] as string[],
+                        hidden_categories: [] as string[],
+                        accent: 'teal' as AccentName,
+                        notifications_enabled: true,
+                        dashboard_view: 'list' as 'tree' | 'list',
+                        unknown_friend_names: {} as Record<string, string>,
+                    };
+
+                    if (!profileError && profileData) {
+                        userProfile = {
+                            name: profileData.full_name || meta?.full_name || meta?.name || 'New User',
+                            email: profileData.email || session.user.email || '',
+                            avatar: profileData.avatar_url || meta?.avatar_url || meta?.picture || '',
+                            phone: profileData.phone || ''
+                        };
+                        if (profileData.preferences) {
+                            preferences = { ...preferences, ...profileData.preferences };
+                        }
                     }
-                }
 
-                // Initialize strict types
-                let loadedFriends: Friend[] = [];
-                let loadedGroups: Group[] = [];
-                let loadedExpenses: Expense[] = [];
-                let loadedCategories: Category[] = [];
-                let loadedRecurring: RecurringExpense[] = [];
-                let loadedBudgets: MonthlyBudget[] = [];
+                    // Initialize strict types
+                    let loadedFriends: Friend[] = [];
+                    let loadedGroups: Group[] = [];
+                    let loadedExpenses: Expense[] = [];
+                    let loadedCategories: Category[] = [];
+                    let loadedRecurring: RecurringExpense[] = [];
+                    let loadedBudgets: MonthlyBudget[] = [];
 
-                // 2. Handle Categories
-                const { data: categoriesData, error: categoriesError } = categoriesRes;
-                if (!categoriesError && categoriesData && categoriesData.length > 0) {
-                    loadedCategories = (categoriesData as CategoryRow[]).map((c: CategoryRow) => ({
-                        id: c.id,
-                        label: c.label,
-                        icon: c.icon,
-                        color: c.color,
-                        defaultBudget: Number(c.default_budget)
-                    }));
-                } else {
-                    // Initialize with default CATEGORIES if none exist
-                    loadedCategories = CATEGORIES;
-                    // Proactively sync defaults for new user
-                    if (session.user && (!categoriesData || categoriesData.length === 0)) {
-                        const uploads = CATEGORIES.map(c => ({
-                            user_id: userId,
-                            label: c.label,
-                            icon: c.icon,
-                            color: c.color,
-                            default_budget: c.defaultBudget || 0
-                        }));
-                        supabase.from('categories').insert(uploads).then();
-                    }
-                }
-
-                // 2. Handle Friends
-                const { data: friendsData, error: friendsError } = friendsRes;
-                if (!friendsError && friendsData) {
-                    let mappedFriends: Friend[] = (friendsData as FriendRow[]).map((f: FriendRow) => ({
-                        id: f.id,
-                        name: f.name,
-                        phone: f.phone || undefined,
-                        linkedUserId: f.linked_user_id || undefined,
-                        avatarUrl: f.avatar_url || undefined,
-                        balance: 0
-                    }));
-
-                    // Fetch avatars/profiles for linked users
-                    const linkedUserIds = mappedFriends
-                        .map(f => f.linkedUserId)
-                        .filter((id): id is string => !!id);
-
-                    if (linkedUserIds.length > 0) {
-                        const { data: linkedProfiles } = await supabase
-                            .from('profiles')
-                            .select('id, avatar_url')
-                            .in('id', linkedUserIds)
-                            .returns() as { data: Pick<ProfileRow, 'id' | 'avatar_url'>[] | null };
-
-                        if (linkedProfiles) {
-                            const avatarMap = new Map<string, string>(
-                                linkedProfiles.map((p: any) => [p.id, p.avatar_url as string])
-                            );
-                            mappedFriends = mappedFriends.map((f: Friend) => ({
-                                ...f,
-                                avatarUrl: (f.linkedUserId ? avatarMap.get(f.linkedUserId) : f.avatarUrl) || undefined
+                    // 2. Handle Categories
+                    const { data: categoriesData, error: categoriesError } = categoriesRes;
+                    if (categoriesError || !categoriesData) {
+                        loadedCategories = get().categories;
+                    } else {
+                        let rows = categoriesData as CategoryRow[];
+                        if (!rows.length) {
+                            // Parallel first loads must seed the same account-specific category IDs.
+                            const uploads = await Promise.all(CATEGORIES.map(async category => {
+                                const hash = await Crypto.digestStringAsync(
+                                    Crypto.CryptoDigestAlgorithm.SHA256, `splitty-category:${userId}:${category.id}`
+                                );
+                                const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+                                return { id, user_id: userId, label: category.label, icon: category.icon, color: category.color, default_budget: category.defaultBudget ?? 0 };
                             }));
+                            const seeded = await supabase.from('categories').upsert(uploads, { onConflict: 'id', ignoreDuplicates: true });
+                            if (seeded.error) {
+                                console.error('Could not seed budget categories:', seeded.error.message);
+                            } else {
+                                rows = uploads;
+                            }
                         }
+                        loadedCategories = rows.length ? rows.map(category => ({
+                            id: category.id,
+                            label: category.label,
+                            icon: typeof category.icon === 'string' ? category.icon : 'MoreHorizontal',
+                            color: category.color,
+                            defaultBudget: Number(category.default_budget)
+                        })) : CATEGORIES;
                     }
-                    loadedFriends = mappedFriends;
-                }
 
-                // Hoist ID Mapping Helper
-                const friendMap = new Map<string, string>(); // Real UUID -> Local Friend ID
-                if (!friendsError && friendsData) {
-                    (friendsData as FriendRow[]).forEach((f: FriendRow) => {
-                        if (f.linked_user_id) {
-                            friendMap.set(f.linked_user_id, f.id);
+                    // 2. Handle Friends
+                    const { data: friendsData, error: friendsError } = friendsRes;
+                    if (!friendsError && friendsData) {
+                        let mappedFriends: Friend[] = (friendsData as FriendRow[]).map((f: FriendRow) => ({
+                            id: f.id,
+                            name: f.name,
+                            phone: f.phone || undefined,
+                            linkedUserId: f.linked_user_id || undefined,
+                            avatarUrl: f.avatar_url || undefined,
+                            balance: 0
+                        }));
+
+                        // Fetch avatars/profiles for linked users
+                        const linkedUserIds = mappedFriends
+                            .map(f => f.linkedUserId)
+                            .filter((id): id is string => !!id);
+
+                        if (linkedUserIds.length > 0) {
+                            const linkedProfiles = await loadProfileDisplay(linkedUserIds);
+
+                            if (linkedProfiles) {
+                                const avatarMap = new Map<string, string>(
+                                    linkedProfiles.map((p: any) => [p.id, p.avatar_url as string])
+                                );
+                                mappedFriends = mappedFriends.map((f: Friend) => ({
+                                    ...f,
+                                    avatarUrl: (f.linkedUserId ? avatarMap.get(f.linkedUserId) : f.avatarUrl) || undefined
+                                }));
+                            }
                         }
-                    });
-                }
+                        loadedFriends = mappedFriends;
+                    }
 
-                const mapRealToLocal = (realId: string | null): string => {
-                    if (!realId) return 'self';
-                    if (realId === userId) return 'self';
-                    return friendMap.get(realId) || realId; // Fallback to realId
-                };
-
-                // 3. Handle Groups
-                const { groups: groupsData, members: groupMembersData } = groupsRes;
-
-                if (groupsData) {
-                    const mappedGroups: Group[] = (groupsData as GroupRow[])
-                        .filter((g: GroupRow) => {
-                            const archivedBy: string[] = g.archived_by || [];
-                            return !archivedBy.includes(userId);
-                        })
-                        .map((g: GroupRow) => {
-                            const members = groupMembersData
-                                ? (groupMembersData as GroupMemberRow[])
-                                    .filter((gm: GroupMemberRow) => gm.group_id === g.id)
-                                    .map((gm: GroupMemberRow) => mapRealToLocal(gm.user_id))
-                                : [];
-
-                            return {
-                                id: g.id,
-                                name: g.name,
-                                members: members,
-                                balance: 0
-                            };
+                    // Hoist ID Mapping Helper
+                    const friendMap = new Map<string, string>(); // Real UUID -> Local Friend ID
+                    if (!friendsError && friendsData) {
+                        (friendsData as FriendRow[]).forEach((f: FriendRow) => {
+                            if (f.linked_user_id) {
+                                friendMap.set(f.linked_user_id, f.id);
+                            }
                         });
-                    loadedGroups = mappedGroups;
-                }
+                    }
 
-                // 4. Handle Expenses
-                const { data: expensesData, error: expensesError } = expensesRes;
-                if (!expensesError && expensesData) {
-                    const mappedExpenses: Expense[] = (expensesData as ExpenseRow[]).map((e: ExpenseRow) => {
-                        const localPayerId = mapRealToLocal(e.payer_id);
-                        let localSplitWith: string[] = [];
-                        let localSplitDetails: Record<string, number> = {};
+                    const mapRealToLocal = (realId: string | null): string => {
+                        if (!realId) return 'self';
+                        if (realId === userId) return 'self';
+                        return friendMap.get(realId) || realId; // Fallback to realId
+                    };
 
-                        if (e.expense_participants && e.expense_participants.length > 0) {
-                            (e.expense_participants as any[]).forEach((p: any) => {
-                                let localId = 'unknown';
-                                if (p.profile_id) {
-                                    localId = mapRealToLocal(p.profile_id);
-                                } else if (p.friend_id) {
-                                    localId = mapRealToLocal(p.friend_id);
+                    // 3. Handle Groups
+                    const { groups: groupsData, members: groupMembersData, localMembers } = groupsRes;
+
+                    if (groupsData) {
+                        const mappedGroups: Group[] = (groupsData as GroupRow[])
+                            .filter((g: GroupRow) => {
+                                const archivedBy: string[] = g.archived_by || [];
+                                return !archivedBy.includes(userId);
+                            })
+                            .map((g: GroupRow) => {
+                                const members = groupMembersData
+                                    ? (groupMembersData as GroupMemberRow[])
+                                        .filter((gm: GroupMemberRow) => gm.group_id === g.id)
+                                        .map((gm: GroupMemberRow) => mapRealToLocal(gm.user_id))
+                                    : [];
+
+                                return {
+                                    id: g.id,
+                                    name: g.name,
+                                    members: [...new Set([
+                                        ...members,
+                                        ...localMembers.filter(member => member.group_id === g.id).map(member => member.friend_id),
+                                    ])],
+                                    balance: 0
+                                };
+                            });
+                        loadedGroups = mappedGroups;
+                    }
+
+                    // 4. Handle Expenses
+                    const { data: expensesData, error: expensesError } = expensesRes;
+                    if (!expensesError && expensesData) {
+                        loadedExpenses = (expensesData as ExpenseRow[]).map(e =>
+                            mapRowToExpense(e, loadedFriends, userId, loadedGroups));
+                    } else {
+                        throw new Error('Unable to refresh expenses');
+                    }
+                    if (friendsError || recurringRes.error) throw new Error('Unable to refresh participants or schedules');
+
+                    // 5. Calculate Balances
+                    const { friends: balancedFriends, groups: balancedGroups } = calculateBalances(loadedExpenses, loadedFriends, loadedGroups);
+
+                    // 5.5. Fetch Names for Unknown Friends
+                    let newUnknownFriendNames: Record<string, string> = {};
+                    if (loadedExpenses.length > 0) {
+                        const knownFriendIds = new Set([userId, 'self', ...loadedFriends.map(f => f.id)]);
+                        const unknownFriendIds = new Set<string>();
+
+                        loadedExpenses.forEach(e => {
+                            if (!knownFriendIds.has(e.payerId)) unknownFriendIds.add(e.payerId);
+                            e.splitWith.forEach(id => {
+                                if (!knownFriendIds.has(id)) unknownFriendIds.add(id);
+                            });
+                        });
+
+                        if (unknownFriendIds.size > 0) {
+                            const { data: missingFriendsData } = await supabase
+                                .from('friends')
+                                .select('id, name, user_id')
+                                .in('id', Array.from(unknownFriendIds))
+                                .returns() as { data: Pick<FriendRow, 'id' | 'name' | 'user_id'>[] | null };
+
+                            if (missingFriendsData && missingFriendsData.length > 0) {
+                                const creatorIds = new Set(
+                                    (missingFriendsData as Pick<FriendRow, 'id' | 'name' | 'user_id'>[])
+                                        .map((f: any) => f.user_id)
+                                        .filter((id: string) => !!id && id !== userId)
+                                );
+
+                                const creatorMap = new Map<string, string>();
+                                if (creatorIds.size > 0) {
+                                    const creatorProfiles = await loadProfileDisplay(Array.from(creatorIds));
+
+                                    if (creatorProfiles) {
+                                        creatorProfiles.forEach(p => {
+                                            creatorMap.set(p.id, p.full_name || 'Unknown User');
+                                        });
+                                    }
                                 }
 
-                                localSplitWith.push(localId);
-
-                                localSplitDetails[localId] = Number(p.amount);
-                            });
-                            localSplitWith = (e.split_with || [])
-                                .map((realId: string) => mapRealToLocal(realId));
-
-                            if (e.split_details) {
-                                Object.entries(e.split_details).forEach(([realId, amount]) => {
-                                    localSplitDetails[mapRealToLocal(realId)] = Number(amount);
+                                (missingFriendsData as any[]).forEach((f: any) => {
+                                    const creatorName = creatorMap.get(f.user_id);
+                                    if (f.name && creatorName) {
+                                        newUnknownFriendNames[f.id] = `${f.name} (via ${creatorName})`;
+                                    } else if (f.name) {
+                                        newUnknownFriendNames[f.id] = f.name;
+                                    } else {
+                                        newUnknownFriendNames[f.id] = 'Unknown';
+                                    }
                                 });
                             }
                         }
+                    }
 
-                        return {
-                            id: e.id,
-                            description: e.description,
-                            amount: Number(e.amount),
-                            payerId: localPayerId,
-                            payerName: e.payer_name || undefined,
-                            groupId: e.group_id || undefined,
-                            splitWith: localSplitWith,
-                            date: e.date,
-                            splitType: e.split_type,
-                            splitDetails: localSplitDetails,
-                            category: e.category,
-                            isSettlement: e.is_settlement as boolean,
-                            isPersonal: e.is_personal || false,
-                            createdBy: e.created_by || undefined,
-                            billUrl: e.bill_url || undefined
-                        };
-                    });
-                    console.log(`✅ fetchData complete. Loaded ${mappedExpenses.length} expenses.`);
-                    loadedExpenses = mappedExpenses;
-                }
+                    // 5. Handle Recurring Expenses
+                    const { data: recurringData, error: recurringError } = recurringRes;
+                    if (!recurringError && recurringData) {
+                        loadedRecurring = (recurringData as RecurringExpenseRow[]).map((r: RecurringExpenseRow) => ({
+                            id: r.id,
+                            description: r.description,
+                            amount: Number(r.amount),
+                            payerId: mapRealToLocal(r.payer_friend_id ?? r.payer_id),
+                            tags: r.tags ?? [],
+                            billUrl: r.bill_url ?? undefined,
+                            isPersonal: r.is_personal ?? (!r.group_id && !r.split_with?.length),
+                            groupId: r.group_id || undefined,
+                            splitWith: (r.split_with || []).map(mapRealToLocal).filter(id => id !== 'self'),
+                            splitType: r.split_type,
+                            splitDetails: Object.fromEntries(Object.entries(r.split_details ?? {}).map(([id, n]) => [mapRealToLocal(id), Number(n)])),
+                            category: r.category,
+                            frequency: r.frequency as Frequency,
+                            nextDueDate: r.next_due_date,
+                            active: r.active
+                        }));
+                    }
 
-                // 5. Calculate Balances
-                const { friends: balancedFriends, groups: balancedGroups } = calculateBalances(loadedExpenses, loadedFriends, loadedGroups);
-
-                // 5.5. Fetch Names for Unknown Friends
-                let newUnknownFriendNames: Record<string, string> = {};
-                if (loadedExpenses.length > 0) {
-                    const knownFriendIds = new Set([userId, 'self', ...loadedFriends.map(f => f.id)]);
-                    const unknownFriendIds = new Set<string>();
-
-                    loadedExpenses.forEach(e => {
-                        if (!knownFriendIds.has(e.payerId)) unknownFriendIds.add(e.payerId);
-                        e.splitWith.forEach(id => {
-                            if (!knownFriendIds.has(id)) unknownFriendIds.add(id);
+                    // 6. Handle Monthly Budgets
+                    const { data: budgetsData, error: budgetsError } = budgetsRes;
+                    if (!budgetsError && budgetsData) {
+                        const budgetMap: Record<string, Record<string, number>> = {};
+                        (budgetsData as MonthlyBudgetRow[]).forEach((b: MonthlyBudgetRow) => {
+                            if (!budgetMap[b.month]) budgetMap[b.month] = {};
+                            budgetMap[b.month][b.category_id] = Number(b.amount);
                         });
-                    });
+                        loadedBudgets = Object.entries(budgetMap).map(([month, categories]) => ({
+                            month,
+                            categories
+                        }));
+                    }
 
-                    if (unknownFriendIds.size > 0) {
-                        const { data: missingFriendsData } = await supabase
-                            .from('friends')
-                            .select('id, name, user_id')
-                            .in('id', Array.from(unknownFriendIds))
-                            .returns() as { data: Pick<FriendRow, 'id' | 'name' | 'user_id'>[] | null };
+                    // 7. Set Final State
+                    // A successful server read is authoritative for both linked and local contacts.
+                    const { friends: finalFriends, groups: finalGroups } = calculateBalances(
+                        loadedExpenses, balancedFriends, balancedGroups
+                    );
 
-                        if (missingFriendsData && missingFriendsData.length > 0) {
-                            const creatorIds = new Set(
-                                (missingFriendsData as Pick<FriendRow, 'id' | 'name' | 'user_id'>[])
-                                    .map((f: any) => f.user_id)
-                                    .filter((id: string) => !!id && id !== userId)
-                            );
+                    const designPreference = preferences.design_preference === 'existing' ? 'existing' : 'skeuomorphic';
+                    const displayMode = preferences.display_mode === 'light' || preferences.display_mode === 'dark'
+                        ? preferences.display_mode : 'system';
+                    const accent = profileData?.preferences?.accent ?? (designPreference === 'existing' ? 'classic' : 'teal');
+                    const finalStateToSet: Partial<SplittyState> = {
+                        userProfile,
+                        friends: finalFriends,
+                        groups: finalGroups,
+                        expenses: loadedExpenses,
+                        recurringExpenses: loadedRecurring,
+                        budgets: !budgetsError && get().budgets === budgetsBeforeRefresh ? loadedBudgets : get().budgets,
+                        activities: (activitiesRes.data as ActivityLog[]) || [],
+                        isRolloverEnabled: preferences.is_rollover_enabled,
+                        currency: preferences.currency,
+                        ...(!profileError && beforeStyle === styleRevision && pendingStyleUser !== userId
+                            ? resolveStyle({ displayMode, designPreference, accent: AccentPalettes[accent as AccentName] ? accent : 'classic' })
+                            : {}),
+                        categories: loadedCategories,
+                        ...(!profileError && beforeBudgetPreference === budgetPreferenceRevision && pendingBudgetPreferenceUser !== userId
+                            ? { categoryOrder: preferences.category_order || [], hiddenBudgetCategories: preferences.hidden_categories || [] }
+                            : {}),
+                        notificationsEnabled: preferences.notifications_enabled !== undefined ? preferences.notifications_enabled : true,
+                        dashboardViewPreference: preferences.dashboard_view || 'list',
+                        unknownFriendNames: { ...newUnknownFriendNames, ...(preferences.unknown_friend_names || {}) }
+                    };
 
-                            const creatorMap = new Map<string, string>();
-                            if (creatorIds.size > 0) {
-                                const { data: creatorProfiles } = await supabase
-                                    .from('profiles')
-                                    .select('id, full_name, email')
-                                    .in('id', Array.from(creatorIds))
-                                    .returns() as { data: Pick<ProfileRow, 'id' | 'full_name' | 'email'>[] | null };
+                    // Don't overwrite a newer save or realtime event with a stale query.
+                    if (get().session?.user.id !== userId || get().expenses !== beforeRefresh || get().friends !== beforeFriends || get().groups !== beforeGroups) return;
+                    set(finalStateToSet);
 
-                                if (creatorProfiles) {
-                                    (creatorProfiles as any[]).forEach((p: any) => {
-                                        creatorMap.set(p.id, p.full_name || p.email?.split('@')[0] || 'Unknown User');
-                                    });
-                                }
-                            }
-
-                            (missingFriendsData as any[]).forEach((f: any) => {
-                                const creatorName = creatorMap.get(f.user_id);
-                                if (f.name && creatorName) {
-                                    newUnknownFriendNames[f.id] = `${f.name} (via ${creatorName})`;
-                                } else if (f.name) {
-                                    newUnknownFriendNames[f.id] = f.name;
-                                } else {
-                                    newUnknownFriendNames[f.id] = 'Unknown';
-                                }
-                            });
+                    // Proactively sync new unknown names discovered this session
+                    if (session.user) {
+                        const hasNewNames = Object.keys(newUnknownFriendNames).some(id => !preferences.unknown_friend_names?.[id]);
+                        if (hasNewNames) {
+                            const mergedNames = { ...preferences.unknown_friend_names, ...newUnknownFriendNames };
+                            supabase.from('profiles').update({
+                                preferences: { ...preferences, unknown_friend_names: mergedNames }
+                            }).eq('id', userId).then();
                         }
                     }
-                }
-
-                // 5.8: Sanitize Categories
-                let currentCategories = get().categories;
-                let categoriesModified = false;
-
-                const sanitizedCategories = currentCategories.map(cat => {
-                    if (typeof cat.icon !== 'string') {
-                        categoriesModified = true;
-                        return { ...cat, icon: 'MoreHorizontal' };
-                    }
-                    return cat;
-                });
-
-                // 5. Handle Recurring Expenses
-                const { data: recurringData, error: recurringError } = recurringRes;
-                if (!recurringError && recurringData) {
-                    loadedRecurring = (recurringData as RecurringExpenseRow[]).map((r: RecurringExpenseRow) => ({
-                        id: r.id,
-                        description: r.description,
-                        amount: Number(r.amount),
-                        payerId: r.payer_id === userId ? 'self' : r.payer_id,
-                        groupId: r.group_id || undefined,
-                        splitWith: r.split_with || [],
-                        splitType: r.split_type,
-                        splitDetails: r.split_details || {},
-                        category: r.category,
-                        frequency: r.frequency as Frequency,
-                        nextDueDate: r.next_due_date,
-                        active: r.active
-                    }));
-                }
-
-                // 6. Handle Monthly Budgets
-                const { data: budgetsData, error: budgetsError } = budgetsRes;
-                if (!budgetsError && budgetsData) {
-                    const budgetMap: Record<string, Record<string, number>> = {};
-                    (budgetsData as MonthlyBudgetRow[]).forEach((b: MonthlyBudgetRow) => {
-                        if (!budgetMap[b.month]) budgetMap[b.month] = {};
-                        budgetMap[b.month][b.category_id] = Number(b.amount);
-                    });
-                    loadedBudgets = Object.entries(budgetMap).map(([month, categories]) => ({
-                        month,
-                        categories
-                    }));
-                }
-
-                // 7. Set Final State
-                const supabaseFriendIds = new Set(loadedFriends.map(f => f.id));
-                const supabaseLinkedUserIds = new Set(loadedFriends.map(f => f.linkedUserId).filter(id => !!id));
-                const supabasePhones = new Set(loadedFriends.map(f => normalizePhone(f.phone)).filter(p => !!p));
-                const supabaseNames = new Set(loadedFriends.map(f => f.name.toLowerCase().trim()));
-
-                const currentFriends = get().friends;
-                const localOnlyFriends = currentFriends.filter(f => {
-                    // Prune if ID matches (standard)
-                    if (supabaseFriendIds.has(f.id)) return false;
-                    
-                    // Prune if linkedUserId matches (already synced but maybe with different ID)
-                    if (f.linkedUserId && supabaseLinkedUserIds.has(f.linkedUserId)) return false;
-
-                    // Prune if normalized phone matches
-                    const normPhone = normalizePhone(f.phone);
-                    if (normPhone && supabasePhones.has(normPhone)) return false;
-
-                    // Final safety prune: if name matches exactly and it's local only, it's likely a duplicate
-                    const normName = f.name.toLowerCase().trim();
-                    if (supabaseNames.has(normName) && !f.linkedUserId && !f.phone) return false;
-
-                    // Hardcoded exclusions
-                    if (f.name === 'Alwyn' || f.name === 'Manasa') return false;
-
-                    return true;
-                });
-                const mergedFriends = [...balancedFriends, ...localOnlyFriends.map(f => ({ ...f, balance: 0 }))];
-                const { friends: finalFriends, groups: finalGroups } = calculateBalances(loadedExpenses, mergedFriends, balancedGroups);
-
-                const finalStateToSet: Partial<SplittyState> = {
-                    userProfile,
-                    friends: finalFriends,
-                    groups: finalGroups,
-                    expenses: loadedExpenses,
-                    recurringExpenses: loadedRecurring,
-                    budgets: loadedBudgets,
-                    activities: (activitiesRes.data as ActivityLog[]) || [],
-                    isRolloverEnabled: preferences.is_rollover_enabled,
-                    currency: preferences.currency,
-                    designPreference: preferences.design_preference as any,
-                    categories: loadedCategories,
-                    categoryOrder: preferences.category_order || [],
-                    hiddenBudgetCategories: preferences.hidden_categories || [],
-                    accent: (AccentPalettes[preferences.accent as AccentName] ? preferences.accent : 'classic') as AccentName,
-                    notificationsEnabled: preferences.notifications_enabled !== undefined ? preferences.notifications_enabled : true,
-                    dashboardViewPreference: preferences.dashboard_view || 'list',
-                    unknownFriendNames: { ...newUnknownFriendNames, ...(preferences.unknown_friend_names || {}) }
-                };
-
-                if (categoriesModified) {
-                    finalStateToSet.categories = sanitizedCategories;
-                }
-                
-                finalStateToSet.isRefreshing = false;
-                set(finalStateToSet);
-
-                // Proactively sync new unknown names discovered this session
-                if (session.user) {
-                    const hasNewNames = Object.keys(newUnknownFriendNames).some(id => !preferences.unknown_friend_names?.[id]);
-                    if (hasNewNames) {
-                        const mergedNames = { ...preferences.unknown_friend_names, ...newUnknownFriendNames };
-                        supabase.from('profiles').update({
-                            preferences: { ...preferences, unknown_friend_names: mergedNames }
-                        }).eq('id', userId).then();
-                    }
+                    await get().checkRecurringExpenses();
+                } catch (error) {
+                    console.error('Expense refresh failed', error);
+                } finally {
+                    set({ isRefreshing: false });
                 }
             },
             setCategoryOrder: (order) => {
                 set({ categoryOrder: order });
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('profiles').select('preferences').eq('id', session.user.id).single().then((profileRes: any) => {
-                        const data = profileRes.data;
-                        const prefs = data?.preferences || {};
-                        supabase.from('profiles').update({
-                            preferences: { ...prefs, category_order: order }
-                        }).eq('id', session.user.id).then((updateRes: any) => {
-                            const error = updateRes.error;
-                            if (error) console.error("Error updating category order preference:", error.message);
-                        });
-                    });
-                }
+                saveBudgetPreferences(get);
             },
-            toggleCategoryBudgetVisibility: (categoryId) => set((state) => {
-                const isHidden = state.hiddenBudgetCategories.includes(categoryId);
-                const nextHidden = isHidden
-                    ? state.hiddenBudgetCategories.filter(id => id !== categoryId)
-                    : [...state.hiddenBudgetCategories, categoryId];
-
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('profiles').select('preferences').eq('id', session.user.id).single().then((profileRes: any) => {
-                        const data = profileRes.data;
-                        const prefs = data?.preferences || {};
-                        supabase.from('profiles').update({
-                            preferences: { ...prefs, hidden_categories: nextHidden }
-                        }).eq('id', session.user.id).then((updateRes: any) => {
-                            const error = updateRes.error;
-                            if (error) console.error("Error updating visibility preference:", error.message);
-                        });
-                    });
-                }
-
-                return { hiddenBudgetCategories: nextHidden };
-            }),
+            toggleCategoryBudgetVisibility: (categoryId) => {
+                set(state => {
+                    const { resolve } = groupBudgetCategories(state.categories, state.getCategoryById);
+                    const id = resolve(categoryId).id;
+                    const current = state.hiddenBudgetCategories;
+                    const visible = current.filter(value => resolve(value).id !== id);
+                    return { hiddenBudgetCategories: visible.length === current.length ? [...visible, id] : visible };
+                });
+                saveBudgetPreferences(get);
+            },
             addCategory: (category, applyToAllMonths) => {
                 const newId = Crypto.randomUUID();
                 const newCategory: Category = { ...category, id: newId };
@@ -1039,42 +970,36 @@ export const useSplittyStore = create<SplittyState>()(
                 // 3. Fallback to "General" or first available
                 return categories.find(c => c.label === 'General') || categories.find(c => c.id === 'general') || categories[0] || CATEGORIES[0];
             },
-            setCategoryBudget: (month, categoryId, amount) => {
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('monthly_budgets')
-                        .upsert({
-                            user_id: session.user.id,
-                            month,
-                            category_id: categoryId,
-                            amount
-                        }, { onConflict: 'user_id,month,category_id' })
-                        .then(({ error }: any) => {
-                            if (error) console.error("Error upserting monthly budget:", error.message);
-                        });
+            saveMonthBudget: async (month, changes) => {
+                const entries = Object.entries(changes);
+                if (!entries.length) return;
+                if (entries.some(([, amount]) => !Number.isFinite(amount) || amount < 0)) {
+                    throw new Error('Enter a valid amount for each budget.');
+                }
+                const userId = get().session?.user.id;
+                if (userId) {
+                    const { error } = await supabase.from('monthly_budgets').upsert(
+                        entries.map(([category_id, amount]) => ({ user_id: userId, month, category_id, amount })),
+                        { onConflict: 'user_id,month,category_id' }
+                    );
+                    if (error) throw new Error(error.message);
+                    if (get().session?.user.id !== userId) return;
                 }
 
-                set((state) => {
-                    const existingBudgetIndex = state.budgets.findIndex(b => b.month === month);
-                    if (existingBudgetIndex >= 0) {
-                        const newBudgets = [...state.budgets];
-                        newBudgets[existingBudgetIndex] = {
-                            ...newBudgets[existingBudgetIndex],
-                            categories: {
-                               ...newBudgets[existingBudgetIndex].categories,
-                                [categoryId]: amount
-                            }
-                        };
-                        return { budgets: newBudgets };
-                    } else {
-                        return {
-                            budgets: [...state.budgets, { month, categories: { [categoryId]: amount } }]
-                        };
-                    }
+                set(state => {
+                    const previous = state.budgets.find(budget => budget.month === month);
+                    const budget = { month, categories: { ...previous?.categories, ...changes } };
+                    return {
+                        budgets: previous
+                            ? state.budgets.map(item => item.month === month ? budget : item)
+                            : [...state.budgets, budget]
+                    };
                 });
             },
-            autoFillBudget: (month) => set((state) => {
-                const currentMonthDate = new Date(`${month}-01T00:00:00Z`);
+            getMonthBudgetHistory: (month) => {
+                const state = get();
+                const { resolve } = groupBudgetCategories(state.categories, state.getCategoryById);
+                const currentMonthDate = new Date(`${month}-01T00:00:00`);
                 const threeMonthsAgo = new Date(currentMonthDate);
                 threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
 
@@ -1087,7 +1012,7 @@ export const useSplittyStore = create<SplittyState>()(
                 const categoryTotals: Record<string, number> = {};
                 recentExpenses.forEach(e => {
                     let myShare = 0;
-                    if (e.splitType === 'unequal' && e.splitDetails) {
+                    if (e.splitDetails && Object.keys(e.splitDetails).length) {
                         myShare = e.splitDetails['self'] || 0;
                     } else {
                         const totalPeople = (e.splitWith?.length || 0) + 1;
@@ -1095,34 +1020,24 @@ export const useSplittyStore = create<SplittyState>()(
                     }
 
                     if (myShare > 0) {
-                        if (!categoryTotals[e.category]) categoryTotals[e.category] = 0;
-                        categoryTotals[e.category] += myShare;
+                        const categoryId = resolve(e.category).id;
+                        categoryTotals[categoryId] = (categoryTotals[categoryId] ?? 0) + myShare;
                     }
                 });
 
+                return categoryTotals;
+            },
+            suggestMonthBudget: (month) => {
                 const newCategories: Record<string, number> = {};
-                Object.entries(categoryTotals).forEach(([cat, total]) => {
+                Object.entries(get().getMonthBudgetHistory(month)).forEach(([cat, total]) => {
                     const avg = Math.round(total / 3);
                     if (avg > 0) {
                         newCategories[cat] = avg;
                     }
                 });
 
-                const existingBudgetIndex = state.budgets.findIndex(b => b.month === month);
-                if (existingBudgetIndex >= 0) {
-                    const newBudgets = [...state.budgets];
-                    newBudgets[existingBudgetIndex] = {
-                        ...newBudgets[existingBudgetIndex],
-                        categories: {
-                            ...newBudgets[existingBudgetIndex].categories,
-                            ...newCategories
-                        }
-                    };
-                    return { budgets: newBudgets };
-                } else {
-                    return { budgets: [...state.budgets, { month, categories: newCategories }] };
-                }
-            }),
+                return newCategories;
+            },
             updateUserProfile: (profile) => {
                 const updatedProfile = { ...get().userProfile, ...profile };
                 set({ userProfile: updatedProfile });
@@ -1139,60 +1054,47 @@ export const useSplittyStore = create<SplittyState>()(
                     });
                 }
             },
-            addFriend: async (name: string, linkedUserId?: string, phone?: string) => {
+            addFriend: async (name, linkedUserId, phone) => {
                 const normPhone = normalizePhone(phone);
                 const { friends, session } = get();
+                const userId = session?.user.id;
+                if (!userId) throw new Error('Sign in before adding a friend.');
 
-                // Check for existing friend with same phone or linkedUserId
-                const existingFriend = friends.find(f => 
-                    (normPhone && normalizePhone(f.phone) === normPhone) ||
-                    (linkedUserId && f.linkedUserId === linkedUserId)
+                const existingFriend = friends.find(friend =>
+                    (normPhone && normalizePhone(friend.phone) === normPhone)
+                    || (linkedUserId && friend.linkedUserId === linkedUserId)
                 );
-
                 if (existingFriend) {
-                    console.log(`Matching with existing friend: ${existingFriend.name}`);
-                    // If the existing friend is not linked yet but we have a link now, update it
                     if (linkedUserId && !existingFriend.linkedUserId) {
-                        set((state) => ({
-                            friends: state.friends.map(f => 
-                                f.id === existingFriend.id ? { ...f, linkedUserId, name: name || f.name } : f
-                            )
-                        }));
-
-                        if (session?.user) {
-                             supabase.from('friends').update({ linked_user_id: linkedUserId, name }).eq('id', existingFriend.id).then(({ error }: { error: any }) => {
-                                 if (error) console.error("Error updating friend link:", error.message);
-                             });
+                        const nextName = name || existingFriend.name;
+                        const { error } = await supabase.from('friends')
+                            .update({ linked_user_id: linkedUserId, name: nextName })
+                            .eq('id', existingFriend.id).eq('user_id', userId).select('id').single();
+                        if (error) throw new Error('Could not link this friend. Refresh and try again.');
+                        if (get().session?.user.id === userId) {
+                            set(state => ({
+                                friends: state.friends.map(friend => friend.id === existingFriend.id
+                                    ? { ...friend, linkedUserId, name: nextName }
+                                    : friend)
+                            }));
                         }
                     }
                     return existingFriend.id;
                 }
 
                 const newFriend: Friend = { id: Crypto.randomUUID(), name, balance: 0, linkedUserId, phone: normPhone || undefined };
-                set((state) => ({
-                    friends: [...state.friends, newFriend]
-                }));
-
-                if (session?.user) {
-                    const insertPayload = {
-                        id: newFriend.id,
-                        name: newFriend.name,
-                        user_id: session.user.id,
-                        linked_user_id: linkedUserId,
-                        phone: normPhone || null
-                    };
-                    const { error } = await supabase.from('friends').insert(insertPayload);
-                    if (error) {
-                        console.warn('Friend sync failed, retrying...', error.message);
-                        setTimeout(async () => {
-                            const { error: retryError } = await supabase.from('friends').insert(insertPayload);
-                            if (retryError) {
-                                console.error('Friend sync retry also failed:', retryError.message);
-                            }
-                        }, 3000);
-                    }
+                const { error } = await supabase.from('friends').insert({
+                    id: newFriend.id, name, user_id: userId,
+                    linked_user_id: linkedUserId ?? null, phone: normPhone || null,
+                });
+                if (error) throw new Error('Could not save this friend. Check your connection and try again.');
+                if (get().session?.user.id === userId) {
+                    set(state => ({
+                        friends: state.friends.some(friend => friend.id === newFriend.id)
+                            ? state.friends
+                            : [...state.friends, newFriend]
+                    }));
                 }
-                
                 return newFriend.id;
             },
             editFriend: async (id: string, name: string, avatarUrl?: string) => {
@@ -1218,211 +1120,40 @@ export const useSplittyStore = create<SplittyState>()(
                     throw new Error(error.message);
                 }
             },
-            addGroup: (name, members) => {
-                const groupId = Crypto.randomUUID();
-                set((state) => ({
-                    groups: [...state.groups, { id: groupId, name, members, balance: 0 }]
-                }));
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('groups').insert({
-                        id: groupId,
-                        name,
-                        created_by: session.user.id
-                    }).then(({ error }: { error: any }) => {
-                        if (!error) {
-                            const memberInserts = [
-                                { group_id: groupId, user_id: session.user.id },
-                                ...members
-                                    .filter(mId => mId !== 'self')
-                                    .map(mId => {
-                                        const friend = get().friends.find(f => f.id === mId);
-                                        return friend?.linkedUserId ? friend.linkedUserId : null;
-                                    })
-                                    .filter((realId): realId is string => !!realId && realId !== session.user.id)
-                                    .map(realId => ({ group_id: groupId, user_id: realId }))
-                            ];
-
-                            if (memberInserts.length > 1) {
-                                supabase.from('group_members').insert(memberInserts).then(({ error: memberError }: { error: any }) => {
-                                    if (memberError) {
-                                        console.error("Error adding members:", memberError);
-                                        Alert.alert("Error", "Group created but failed to sync some members. Ensure friends are linked to real users.");
-                                    }
-                                });
-                            } else {
-                                // Only the creator is in the group (online), valid for just creating the group container
-                                console.log("Group created with only the creator locally linked.");
-                            }
-                        } else {
-                            console.error("Error creating group:", error);
-                            // Revert optimistic update
-                            set((state) => ({
-                                groups: state.groups.filter(g => g.id !== groupId)
-                            }));
-                        }
-                    });
-                }
-            },
-            clearData: () => set(() => ({
-                friends: [],
-                groups: [],
-                expenses: [],
-                recurringExpenses: [],
-                budgets: [],
-                categories: CATEGORIES,
-                unknownFriendNames: {},
-                session: null,
-                userProfile: { name: 'Guest', email: '' }
-            })),
-            editExpense: (id, updates) => {
-                console.log('📝 editExpense called:', updates.description);
-                set((state) => {
-                    const { session, friends, userProfile } = get();
-                    const existingExpense = state.expenses.find(e => e.id === id);
-                    if (!existingExpense) return state;
-
-                    const updatedExpense: Expense = {
-                        ...existingExpense,
-                        ...updates,
-                        // Ensure tags is not undefined
-                        tags: updates.tags !== undefined ? updates.tags : existingExpense.tags
-                    };
-
-                    if (session?.user) {
-                        const payer = friends.find(f => f.id === updatedExpense.payerId);
-                        const payerName = updatedExpense.payerId === 'self' ? (userProfile.name || 'You') : (payer?.name || 'Someone');
-
-                        // Map IDs to Real UUIDs for Supabase
-                        const realPayerId = mapToRealId(updatedExpense.payerId, friends, session.user.id);
-                        const realSplitWith = mapIdsToReal(updatedExpense.splitWith, friends, session.user.id);
-                        const realSplitDetails = updatedExpense.splitDetails ? mapSplitDetailsToReal(updatedExpense.splitDetails, friends, session.user.id) : {};
-
-                        // 1. Update main expenses table
-                        supabase.from('expenses').update({
-                            description: updatedExpense.description,
-                            amount: updatedExpense.amount,
-                            payer_id: realPayerId === session.user.id ? session.user.id : (realPayerId || null),
-                            payer_name: payerName,
-                            group_id: updatedExpense.groupId,
-                            category: updatedExpense.category,
-                            split_type: updatedExpense.splitType,
-                            split_details: realSplitDetails,
-                            split_with: realSplitWith,
-                            is_personal: updatedExpense.isPersonal,
-                            bill_url: updatedExpense.billUrl
-                        })
-                            .eq('id', id)
-                            .then(async ({ error }: { error: any }) => {
-                                if (error) {
-                                    console.error("Expense edit sync error:", error);
-                                } else {
-                                    // 2. Dual Write: Update expense_participants
-                                    // First delete existing participants for this expense
-                                    const { error: delError } = await supabase
-                                        .from('expense_participants')
-                                        .delete()
-                                        .eq('expense_id', id);
-
-                                    if (!delError) {
-                                        const participantsToInsert = [];
-                                        const allParticipants = new Set([...realSplitWith, realPayerId]);
-                                        if (realPayerId === session.user.id) allParticipants.add(session.user.id);
-
-                                        for (const realId of Array.from(allParticipants)) {
-                                            let amount = 0;
-                                            if (updatedExpense.splitType === 'unequal') {
-                                                amount = realSplitDetails[realId] || 0;
-                                            } else {
-                                            const count = new Set([...(updatedExpense.splitWith || []), 'self']).size;
-                                            amount = Number((updatedExpense.amount / count).toFixed(2));
-                                            }
-
-                                            let pId: string | null = null;
-                                            let fId: string | null = null;
-
-                                            if (realId === session.user.id) {
-                                                pId = realId;
-                                            } else {
-                                                const friendObj = friends.find(f => f.linkedUserId === realId);
-                                                if (friendObj) {
-                                                    pId = realId;
-                                                } else {
-                                                    const localFriend = friends.find(f => f.id === realId);
-                                                    if (localFriend) {
-                                                        fId = realId;
-                                                    } else {
-                                                        pId = realId;
-                                                    }
-                                                }
-                                            }
-
-                                            participantsToInsert.push({
-                                                expense_id: id,
-                                                profile_id: pId,
-                                                friend_id: fId,
-                                                amount: amount
-                                            });
-                                        }
-
-                                        if (participantsToInsert.length > 0) {
-                                            await supabase.from('expense_participants').insert(participantsToInsert);
-                                        }
-                                    }
-                                }
-                            });
-                    }
-
-                    const updatedExpenses = state.expenses.map(e => e.id === id ? updatedExpense : e);
-                    const { friends: newFriends, groups: newGroups } = calculateBalances(updatedExpenses, state.friends, state.groups);
-
-                    return {
-                        expenses: updatedExpenses,
-                        friends: newFriends,
-                        groups: newGroups
-                    };
+            addGroup: (name, members, requestId) => saveGroup(get, set, requestId, name, members, false),
+            clearData: () => set({ ...emptyAccountData(), session: null, cachedAccountId: null }),
+            editExpense: (id, updates) => get().addExpense(updates, { editId: id }),
+            updateStyle: patch => {
+                const style = resolveStyle({ ...get(), ...patch }, patch.displayMode ? Appearance.getColorScheme() : get().appearance);
+                set(style);
+                const revision = ++styleRevision;
+                const userId = get().session?.user.id;
+                if (!userId) return;
+                pendingStyleUser = userId;
+                // Serialize read/merge/write so rapid style selections cannot undo each other.
+                profilePreferenceQueue = profilePreferenceQueue.then(async () => {
+                    if (revision !== styleRevision || get().session?.user.id !== userId) return;
+                    const { data, error } = await supabase.from('profiles').select('preferences').eq('id', userId).single();
+                    if (error || !data) throw error ?? new Error('Missing profile');
+                    if (get().session?.user.id !== userId) return;
+                    const result = await supabase.from('profiles').update({ preferences: {
+                        ...data.preferences, design_preference: style.designPreference,
+                        display_mode: style.displayMode, accent: style.accent
+                    } }).eq('id', userId).select('id').single();
+                    if (result.error) throw result.error;
+                    if (revision === styleRevision) pendingStyleUser = undefined;
+                }).catch(() => {
+                    if (revision === styleRevision && get().session?.user.id === userId)
+                        Alert.alert('Appearance saved locally', 'Choose a setting again once online to sync it.');
                 });
             },
-            setTheme: (theme: ThemeName) => {
-                let app: AppearanceMode = 'dark';
-                let acc: AccentName = 'classic';
-                if (theme === 'light') {
-                    app = 'light';
-                } else if (theme === 'midnight') {
-                    acc = 'midnight';
-                } else if (theme === 'sunset') {
-                    acc = 'sunset';
-                } else if (theme === 'forest') {
-                    acc = 'forest';
-                }
-                set({
-                    theme,
-                    appearance: app,
-                    accent: acc,
-                    isDarkMode: app === 'dark',
-                    colors: getThemeColors(app, acc)
-                });
+            syncSystem: mode => {
+                if (get().displayMode === 'system') set(resolveStyle(get(), mode));
             },
-            setAppearance: (appearance: AppearanceMode) => set((state) => ({
-                appearance,
-                isDarkMode: appearance === 'dark',
-                colors: getThemeColors(appearance, state.accent)
-            })),
-            setAccent: (accent) => {
-                set((state) => ({
-                    accent,
-                    colors: getThemeColors(state.appearance, accent)
-                }));
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('profiles').select('preferences').eq('id', session.user.id).single().then(({ data }: any) => {
-                        const prefs = data?.preferences || {};
-                        supabase.from('profiles').update({
-                            preferences: { ...prefs, accent }
-                        }).eq('id', session.user.id).then();
-                    });
-                }
-            },
+            setTheme: theme => get().updateStyle({ displayMode: theme === 'light' ? 'light' : 'dark',
+                accent: theme === 'light' || theme === 'dark' ? 'classic' : theme }),
+            setAppearance: displayMode => get().updateStyle({ displayMode }),
+            setAccent: accent => get().updateStyle({ accent }),
             setNotificationsEnabled: (enabled) => {
                 set({ notificationsEnabled: enabled });
                 const { session } = get();
@@ -1462,14 +1193,7 @@ export const useSplittyStore = create<SplittyState>()(
                     });
                 }
             },
-            toggleTheme: () => set((state) => {
-                const nextMode: AppearanceMode = state.appearance === 'light' ? 'dark' : 'light';
-                return {
-                    appearance: nextMode,
-                    isDarkMode: nextMode === 'dark',
-                    colors: getThemeColors(nextMode, state.accent)
-                };
-            }),
+            toggleTheme: () => get().setAppearance(get().isDarkMode ? 'light' : 'dark'),
             setRolloverEnabled: (enabled: boolean) => {
                 set({ isRolloverEnabled: enabled });
                 const { session } = get();
@@ -1484,19 +1208,10 @@ export const useSplittyStore = create<SplittyState>()(
                     });
                 }
             },
-            setDesignPreference: (pref) => {
-                set({ designPreference: pref });
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('profiles').select('preferences').eq('id', session.user.id).single().then(({ data }: any) => {
-                        const prefs = data?.preferences || {};
-                        supabase.from('profiles').update({
-                            preferences: { ...prefs, design_preference: pref }
-                        }).eq('id', session.user.id).then(({ error }: { error: any }) => {
-                            if (error) console.error("Error updating design preference:", error.message);
-                        });
-                    });
-                }
+            setDesignPreference: designPreference => {
+                const { accent } = get();
+                get().updateStyle({ designPreference, accent: ['teal', 'classic'].includes(accent)
+                    ? (designPreference === 'existing' ? 'classic' : 'teal') : accent });
             },
             uploadBill: async (uri: string) => {
                 try {
@@ -1511,7 +1226,7 @@ export const useSplittyStore = create<SplittyState>()(
                     const formData = new FormData();
                     formData.append('file', {
                         uri: uri,
-                        name: fileName,
+                        name: fileName.split('/').at(-1),
                         type: `image/${fileExt === 'png' ? 'png' : 'jpeg'}`,
                     } as any);
 
@@ -1521,11 +1236,7 @@ export const useSplittyStore = create<SplittyState>()(
 
                     if (error) throw error;
 
-                    const { data } = supabase.storage
-                        .from('bills')
-                        .getPublicUrl(filePath);
-
-                    return data.publicUrl;
+                    return filePath;
                 } catch (error) {
                     console.error('Error uploading bill:', error);
                     return null;
@@ -1560,7 +1271,7 @@ export const useSplittyStore = create<SplittyState>()(
                 const symbol = symbols[currency] || '$';
                 return `${amount < 0 ? '-' : ''}${symbol}${Math.abs(amount).toFixed(2)}`;
             },
-            settleUp: (payerId, receiverId, amount) => {
+            settleUp: async (payerId, receiverId, amount, groupId) => {
                 const { addExpense, friends } = get();
                 // Determine description
                 // If payerId is self, "Paid [Friend]"
@@ -1581,20 +1292,8 @@ export const useSplittyStore = create<SplittyState>()(
                     splitDetails = { 'self': amount, [payerId]: 0 };
                 }
 
-                // Optimistic balance update — reflect immediately, don't wait for fetchData
-                set((state) => ({
-                    friends: state.friends.map(f => {
-                        if (payerId === 'self' && f.id === receiverId) {
-                            return { ...f, balance: f.balance - amount };
-                        }
-                        if (receiverId === 'self' && f.id === payerId) {
-                            return { ...f, balance: f.balance + amount };
-                        }
-                        return f;
-                    })
-                }));
-
-                addExpense({
+                return addExpense({
+                    groupId,
                     description,
                     amount,
                     payerId,
@@ -1605,153 +1304,69 @@ export const useSplittyStore = create<SplittyState>()(
                     isSettlement: true
                 });
             },
-            addExpense: (expense) => {
-                console.log('➕ addExpense called', expense.description);
+            addExpense: async (expense, options = {}) => {
+                const { session, friends, groups, userProfile, expenses } = get();
+                if (!session?.user) throw new Error('Sign in before saving an expense.');
+                const { editId, occurrence, frequency } = options;
+                const existing = expenses.find(e => e.id === editId);
+                if (editId && !existing) throw new Error('Expense no longer available.');
+                const userId = session.user.id;
+                const group = groups.find(g => g.id === expense.groupId);
+                const members = expense.groupId && !expense.isSettlement && !expense.splitWith.length
+                    ? group?.members : undefined;
+                const split = prepareSplit(expense, members);
+                const payer = friends.find(f => f.id === expense.payerId);
+                const payerName = expense.payerId === 'self' ? userProfile.name : payer?.name ?? expense.payerName;
+                const newExpense: Expense = {
+                    ...existing, ...expense, ...split, payerName,
+                    id: editId ?? options.requestId ?? Crypto.randomUUID(),
+                    date: existing?.date ?? occurrence?.nextDueDate ?? new Date().toISOString(),
+                    createdBy: existing?.createdBy ?? userId,
+                    splitType: expense.splitType ?? 'equal'
+                };
+                const localPayer = payer && !payer.linkedUserId;
+                const realDetails = mapSplitDetailsToReal(split.splitDetails, friends, userId);
+                if (Object.keys(realDetails).length !== Object.keys(split.splitDetails).length)
+                    throw new Error('Two participants refer to the same account.');
+                const { data, error } = await supabase.rpc('save_expense', {
+                    payload: {
+                        id: newExpense.id, description: newExpense.description, amount: newExpense.amount,
+                        date: newExpense.date, category: newExpense.category,
+                        payer_id: localPayer ? null : mapToRealId(expense.payerId, friends, userId),
+                        payer_friend_id: localPayer ? payer.id : null, payer_name: payerName,
+                        group_id: newExpense.groupId ?? null, split_type: newExpense.splitType,
+                        split_with: mapIdsToReal(split.splitWith, friends, userId), split_details: realDetails,
+                        is_personal: !!newExpense.isPersonal, is_settlement: !!newExpense.isSettlement,
+                        tags: newExpense.tags ?? [], bill_url: newExpense.billUrl ?? null
+                    },
+                    editing: !!editId, frequency_name: frequency ?? null,
+                    schedule_id: occurrence?.id ?? null, expected_due: occurrence?.nextDueDate ?? null
+                });
+                if (error?.code === '23505' && options.requestId) {
+                    void get().fetchData();
+                    throw new Error('This save may already have completed. Check your expenses before entering it again.');
+                }
+                if (error?.code === '23503' && /expense_participants_(profile|friend)_id_fkey/.test(error.message)) {
+                    void get().fetchData();
+                    throw new Error('A selected friend is no longer available. Add or reselect them in Friends, then try again.');
+                }
+                if (error) throw new Error(error.message);
+                if (!data?.saved && occurrence) return false;
+                if (!data?.saved) throw new Error('Save was not confirmed. Refresh to check the expense.');
+                if (get().session?.user.id !== userId) return false;
                 set((state) => {
-                    const newExpense = {
-                        ...expense,
-                        id: Crypto.randomUUID(),
-                        date: new Date().toISOString(),
-                        splitType: expense.splitType || 'equal',
-                        splitDetails: expense.splitDetails || {},
-                        isPersonal: expense.isPersonal,
-                        tags: expense.tags || [],
-                        payerName: 'Someone' // Placeholder, will update below
-                    };
-
-                    const { session, friends, userProfile } = get();
-                    const payer = friends.find(f => f.id === expense.payerId);
-                    const payerName = expense.payerId === 'self' ? (userProfile.name || 'You') : (payer?.name || 'Someone');
-                    newExpense.payerName = payerName;
-
-                    if (session?.user) {
-                        // ... existing logic ...
-
-                        // Map IDs to Real UUIDs for Supabase
-                        const realPayerId = mapToRealId(expense.payerId, friends, session.user.id);
-                        const realSplitWith = mapIdsToReal(newExpense.splitWith, friends, session.user.id);
-                        const realSplitDetails = newExpense.splitDetails ? mapSplitDetailsToReal(newExpense.splitDetails, friends, session.user.id) : {};
-
-                        // Determine the correct payer_id for Supabase
-                        // Supabase expects a profile UUID, so we must map it. 
-                        // If it's the session user, it's their UUID. 
-                        // If it's a friend, we need to try getting their linked real user UUID.
-                        // If they don't have a linked user id (local only), payer_id must be null 
-                        // and we rely on payer_name. 
-                        let finalSupabasePayerId = null;
-                        if (expense.payerId === 'self') {
-                            finalSupabasePayerId = session.user.id;
-                        } else if (payer?.linkedUserId) {
-                            finalSupabasePayerId = payer.linkedUserId;
-                        }
-
-                        supabase.from('expenses').insert({
-                            id: newExpense.id,
-                            description: newExpense.description,
-                            amount: newExpense.amount,
-                            payer_id: finalSupabasePayerId,
-                            payer_name: payerName,
-                            group_id: newExpense.groupId,
-                            date: newExpense.date,
-                            category: newExpense.category,
-                            split_type: newExpense.splitType,
-                            split_details: realSplitDetails,
-                            split_with: realSplitWith, // Persist real UUIDs
-                            is_personal: newExpense.isPersonal,
-                            created_by: session.user.id,
-                            bill_url: newExpense.billUrl
-                        }).then(async ({ error }) => {
-                            if (error) {
-                                console.error("Expense sync error details:", error);
-                            } else {
-                                // DUAL WRITE: Insert into expense_participants
-                                // We need to convert the realSplitDetails (Map<RealUUID, Amount>) into rows
-                                const participantsToInsert = [];
-
-                                // Iterate over all participants in the split
-                                const allParticipants = new Set([...realSplitWith, realPayerId]);
-                                if (realPayerId === session.user.id) allParticipants.add(session.user.id);
-
-                                for (const realId of Array.from(allParticipants)) {
-                                    let amount = 0;
-
-                                    // Calculate amount based on split type logic if needed, 
-                                    // BUT realSplitDetails should already be fully populated by logic in AddExpenseScreen?
-                                    // Actually AddExpenseScreen populates 'splitDetails' ONLY for 'unequal'.
-                                    // For 'equal', we calculate it dynamically usually.
-                                    // However, to store ANY value in DB, we need the number.
-
-                                    if (newExpense.splitType === 'unequal') {
-                                        amount = realSplitDetails[realId] || 0;
-                                    } else {
-                                        // Equal split logic: Amount / Count
-                                        // participants includes self?
-                                        // In AddExpense, 'splitWith' excludes self. 
-                                        // 'allParticipants' here tries to include self.
-                                        // Let's use the exact amounts if we can, 
-                                        // but if splitDetails is empty (equal split), we calculate.
-                                        const count = new Set([...(newExpense.splitWith || []), 'self']).size;
-                                        amount = Number((newExpense.amount / count).toFixed(2));
-
-                                        // Handle remainder? For MVP, simple division.
-                                    }
-
-                                    // Determine if Profile or Friend
-                                    // 1. Is it a Profile? (Check profiles table - expensive here)
-                                    // Better: We know if it's a UUID.
-                                    // But we need to know if it goes into profile_id or friend_id column.
-                                    // Strategy: Try looking up in `friends` array to see if it is a friend.
-                                    // If strict realId is session.user.id -> Profile
-
-                                    let pId = null;
-                                    let fId = null;
-
-                                    if (realId === session.user.id) {
-                                        pId = realId;
-                                    } else {
-                                        // Check if this Real ID belongs to a friend
-                                        // We have 'friends' in store, but they have 'id' (local) and 'linkedUserId' (real profile)
-                                        // realId matches either friend.id (local-only friend) OR friend.linkedUserId (profile friend)
-
-                                        const friendObj = friends.find(f => f.linkedUserId === realId);
-                                        if (friendObj) {
-                                            // It's a profile-linked friend
-                                            pId = realId;
-                                        } else {
-                                            // It might be a purely local friend (where realId == localId)
-                                            // OR it might be a profile ID that we just don't have locally linked?
-                                            // Assume local friend ID if not found as linked
-                                            const localFriend = friends.find(f => f.id === realId);
-                                            if (localFriend) {
-                                                fId = realId;
-                                            } else {
-                                                // If we can't find it in friends list, it might be a Profile ID from a Group Member we don't have as a friend?
-                                                // Fallback to Profile ID if it looks like a valid UUID and not in friends list
-                                                pId = realId;
-                                            }
-                                        }
-                                    }
-
-                                    participantsToInsert.push({
-                                        expense_id: newExpense.id,
-                                        profile_id: pId,
-                                        friend_id: fId,
-                                        amount: amount
-                                    });
-                                }
-
-                                if (participantsToInsert.length > 0) {
-                                    const { error: partError } = await supabase
-                                        .from('expense_participants')
-                                        .insert(participantsToInsert);
-                                    if (partError) console.error("Participants sync error:", partError);
-                                }
-                            }
-                        });
-                    }
-
-                    const updatedExpenses = [{ ...newExpense, createdBy: session?.user?.id }, ...state.expenses];
+                    // Realtime may deliver the same row before the RPC resolves.
+                    const updatedExpenses = [newExpense, ...state.expenses.filter(e => e.id !== newExpense.id)]
+                        .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
                     const { friends: newFriends, groups: newGroups } = calculateBalances(updatedExpenses, state.friends, state.groups);
+                    let recurringExpenses = state.recurringExpenses;
+                    if (data.scheduleId) {
+                        const schedule = {
+                            ...newExpense, id: data.scheduleId, active: true,
+                            nextDueDate: data.nextDueDate, frequency: occurrence?.frequency ?? frequency!
+                        };
+                        recurringExpenses = [...recurringExpenses.filter(r => r.id !== schedule.id), schedule];
+                    }
 
                     // --- PROACTIVE BUDGET ALERTS LOGIC ---
                     const d = new Date();
@@ -1783,7 +1398,7 @@ export const useSplittyStore = create<SplittyState>()(
                                         return eDate >= startOfThatMonth && eDate <= endOfThatMonth;
                                     }).reduce((sum, e) => {
                                         let myShare = e.amount;
-                                        if (e.splitType === 'unequal' && e.splitDetails) myShare = e.splitDetails['self'] || 0;
+                                        if (e.splitDetails) myShare = e.splitDetails['self'] || 0;
                                         else myShare = e.amount / ((e.splitWith?.length || 0) + 1);
                                         return sum + myShare;
                                     }, 0);
@@ -1803,7 +1418,7 @@ export const useSplittyStore = create<SplittyState>()(
                                 return eDate >= currentMonthStart;
                             }).reduce((sum, e) => {
                                 let myShare = e.amount;
-                                if (e.splitType === 'unequal' && e.splitDetails) myShare = e.splitDetails['self'] || 0;
+                                if (e.splitDetails) myShare = e.splitDetails['self'] || 0;
                                 else myShare = e.amount / ((e.splitWith?.length || 0) + 1);
                                 return sum + myShare;
                             }, 0);
@@ -1833,9 +1448,11 @@ export const useSplittyStore = create<SplittyState>()(
                         expenses: updatedExpenses,
                         friends: newFriends,
                         groups: newGroups,
+                        recurringExpenses,
                         ...(alertsUpdated ? { budgetAlertsSent: newAlertsSent } : {})
                     };
                 });
+                return true;
             },
             deleteExpense: async (id) => {
                 const { session } = get();
@@ -1851,15 +1468,15 @@ export const useSplittyStore = create<SplittyState>()(
                         return;
                     }
 
-                    console.log('🗑️ Attempting DB delete for:', id);
-                    const { error, count } = await supabase.from('expenses').delete().eq('id', id);
+                    const { error, data } = await supabase.from('expenses')
+                        .delete().eq('id', id).eq('created_by', session.user.id).select('id').maybeSingle();
 
-                    if (error) {
-                        console.error("❌ Error deleting expense:", error);
-                        Alert.alert("Error", "Failed to delete expense from server.");
+                    if (error || !data) {
+                        Alert.alert('Unable to confirm deletion', 'Refresh your expenses and try again if this expense is still visible.');
+                        void get().fetchData();
                         return;
                     }
-                    console.log(`✅ DB delete successful. Rows affected: ${count}`);
+                    if (get().session?.user.id !== session.user.id) return;
                 }
 
                 // Only update local state after DB confirms deletion
@@ -1871,179 +1488,69 @@ export const useSplittyStore = create<SplittyState>()(
             },
 
             recurringExpenses: [],
-            addRecurringExpense: (expense) => {
-                const newId = Crypto.randomUUID();
-                const now = new Date();
-                const nextDue = new Date(now);
-                if (expense.frequency === 'daily') nextDue.setDate(nextDue.getDate() + 1);
-                if (expense.frequency === 'weekly') nextDue.setDate(nextDue.getDate() + 7);
-                if (expense.frequency === 'monthly') nextDue.setMonth(nextDue.getMonth() + 1);
-
-                const newRecurring = {
-                    ...expense,
-                    id: newId,
-                    nextDueDate: nextDue.toISOString(),
-                    active: true
-                };
-
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('recurring_expenses').insert({
-                        id: newId,
-                        user_id: session.user.id,
-                        description: expense.description,
-                        amount: expense.amount,
-                        payer_id: expense.payerId === 'self' ? session.user.id : expense.payerId,
-                        group_id: expense.groupId,
-                        category: expense.category,
-                        frequency: expense.frequency,
-                        next_due_date: newRecurring.nextDueDate,
-                        active: true,
-                        split_with: expense.splitWith,
-                        split_details: expense.splitDetails,
-                        split_type: expense.splitType
-                    }).then(({ error }: any) => {
-                        if (error) console.error("Error adding recurring expense:", error.message);
-                    });
-                }
-
-                set((state) => ({
-                    recurringExpenses: [...state.recurringExpenses, newRecurring]
-                }));
+            deleteRecurringExpense: async (id) => {
+                const userId = get().session?.user.id;
+                if (!userId) throw new Error('Sign in before deleting a schedule.');
+                const { error, data } = await supabase.from('recurring_expenses')
+                    .delete().eq('id', id).eq('user_id', userId).select('id').single();
+                if (error || !data) throw new Error('Unable to confirm schedule deletion.');
+                set(state => ({ recurringExpenses: state.recurringExpenses.filter(r => r.id !== id) }));
             },
-            deleteRecurringExpense: (id) => {
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('recurring_expenses').delete().eq('id', id).then(({ error }: any) => {
-                        if (error) console.error("Error deleting recurring expense:", error.message);
-                    });
-                }
-                set((state) => ({
-                    recurringExpenses: state.recurringExpenses.filter(r => r.id !== id)
-                }));
-            },
-            checkRecurringExpenses: () => {
-                const { recurringExpenses, addExpense } = get();
-                const now = new Date();
+            checkRecurringExpenses: async () => {
+                const { session, recurringExpenses } = get();
+                if (!session?.user) return 0;
                 let count = 0;
-                let updated = false;
-
-                const updatedRecurring = recurringExpenses.map(r => {
-                    const nextDate = new Date(r.nextDueDate);
-
-                    if (nextDate <= now && r.active) {
-                        addExpense({
-                            description: r.description,
-                            amount: r.amount,
-                            payerId: r.payerId,
-                            groupId: r.groupId,
-                            splitWith: r.splitWith,
-                            splitDetails: r.splitDetails,
-                            splitType: r.splitType,
-                            category: r.category,
-                        });
-                        count++;
-                        updated = true;
-
-                        const newNextDue = new Date(nextDate);
-                        if (r.frequency === 'daily') newNextDue.setDate(newNextDue.getDate() + 1);
-                        if (r.frequency === 'weekly') newNextDue.setDate(newNextDue.getDate() + 7);
-                        if (r.frequency === 'monthly') newNextDue.setMonth(newNextDue.getMonth() + 1);
-
-                        return { ...r, nextDueDate: newNextDue.toISOString() };
+                for (const schedule of recurringExpenses) {
+                    let due: RecurringExpense | undefined = schedule;
+                    // Limit catch-up work per refresh. Remaining dates run on the next poll.
+                    for (let i = 0; i < 30 && due?.active && Date.parse(due.nextDueDate) <= Date.now(); i++) {
+                        if (get().session?.user.id !== session.user.id) return count;
+                        try {
+                            const saved = await get().addExpense(due, { occurrence: due });
+                            if (!saved) break;
+                            count++;
+                            due = get().recurringExpenses.find(r => r.id === schedule.id);
+                        } catch (error) {
+                            console.error('Recurring expense deferred until next refresh', error);
+                            break;
+                        }
                     }
-                    return r;
-                });
-
-                if (updated) {
-                    set({ recurringExpenses: updatedRecurring });
                 }
                 return count;
             },
-            deleteFriend: (id) => {
-                set((state) => {
-                    // Remove friend AND all expenses that only involve this friend
-                    // (keep expenses that involve other friends/groups too)
-                    const remainingExpenses = state.expenses.filter(e => {
-                        const isSoloPayer = e.payerId === id;
-                        const isOnlySplitWith = e.splitWith?.length === 1 && e.splitWith[0] === id && !e.groupId;
-                        // Remove expense only if it's exclusively between self and this friend
-                        return !(isSoloPayer && isOnlySplitWith) && !(isOnlySplitWith && e.payerId === 'self');
-                    });
-                    const remainingFriends = state.friends.filter(f => f.id !== id);
-                    const { friends: newFriends, groups: newGroups } = calculateBalances(remainingExpenses, remainingFriends, state.groups);
-                    return { friends: newFriends, groups: newGroups, expenses: remainingExpenses };
-                });
-                const { session } = get();
-                if (session?.user) {
-                    supabase.from('friends').delete().eq('id', id).then(({ error }: any) => {
-                        if (error) console.error("Error deleting friend:", error);
-                    });
+            deleteFriend: async (id) => {
+                const userId = get().session?.user.id;
+                if (!userId) throw new Error('Sign in before removing a contact.');
+                const { data, error } = await supabase.from('friends')
+                    .delete().eq('id', id).eq('user_id', userId).select('id').maybeSingle();
+                if (error?.code === '23503') {
+                    throw new Error('This contact is part of a saved split and is needed for expense history.');
+                }
+                if (error || !data) throw new Error('Could not confirm contact removal. Refresh and try again.');
+                if (get().session?.user.id !== userId) return;
+                set(state => calculateBalances(
+                    state.expenses, state.friends.filter(friend => friend.id !== id), state.groups,
+                ));
+            },
+            deleteGroup: async (id) => {
+                const userId = get().session?.user.id;
+                if (!userId) throw new Error('Sign in before archiving a group.');
+                const { error } = await supabase.rpc('archive_group', { group_key: id });
+                if (error?.code === 'PGRST202') throw new Error('Group archiving is currently unavailable.');
+                if (error) throw new Error(error.message);
+                if (get().session?.user.id === userId) {
+                    set(state => ({ groups: state.groups.filter(group => group.id !== id) }));
                 }
             },
-            deleteGroup: (id) => {
-                // Soft delete: hide the group for the current user by appending their ID to archived_by.
-                // Other members continue to see the group normally.
-                set((state) => ({
-                    groups: state.groups.filter(g => g.id !== id)
-                }));
-                const { session } = get();
-                if (session?.user) {
-                    // Fetch current archived_by, append current user, then update
-                    supabase
-                        .from('groups')
-                        .select('archived_by')
-                        .eq('id', id)
-                        .single()
-                        .then(({ data }: any) => {
-                            const current: string[] = data?.archived_by || [];
-                            if (!current.includes(session.user.id)) {
-                                supabase
-                                    .from('groups')
-                                    .update({ archived_by: [...current, session.user.id] })
-                                    .eq('id', id)
-                                    .then(({ error }: any) => {
-                                        if (error) console.error('Error archiving group:', error);
-                                    });
-                            }
-                        });
-                }
-            },
-            editGroup: (id, name, members) => {
-                set((state) => ({
-                    groups: state.groups.map(g =>
-                        g.id === id ? { ...g, name, members } : g
-                    )
-                }));
-                const { session } = get();
-                if (session?.user) {
-                    // Update name
-                    supabase.from('groups').update({ name }).eq('id', id).then(({ error }: any) => {
-                        if (error) console.error("Error updating group:", error);
-                    });
-
-                    // Update members (Clear and re-add for simplicity in MVP)
-                    supabase.from('group_members').delete().eq('group_id', id).then(() => {
-                        const memberInserts = [
-                            { group_id: id, user_id: session.user.id }, // Always include self
-                            ...members
-                                .filter(mId => mId !== 'self')
-                                .map(mId => {
-                                    const friend = get().friends.find(f => f.id === mId);
-                                    return friend?.linkedUserId ? { group_id: id, user_id: friend.linkedUserId } : null;
-                                })
-                                .filter((m): m is { group_id: string, user_id: string } => m !== null)
-                        ];
-                        // Filtering out 'self' and mapping to actual UUIDs. 
-                        // Note: If friend is local, we might need a separate way to track group members 
-                        // but the current schema uses profiles(id). For now, syncing what we can.
-                        supabase.from('group_members').insert(memberInserts).then();
-                    });
-                }
-            },
+            editGroup: (id, name, members) => saveGroup(get, set, id, name, members, true),
             subscribeToChanges: () => {
-                const { session, notificationsEnabled, fetchData, formatCurrency } = get();
-                if (!session?.user) return () => { };
+                const { session, fetchData } = get();
+                const userId = session?.user.id;
+                if (!userId) return () => {};
+                let closed = false;
+                let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+                const isCurrent = () => !closed && get().session?.user.id === userId;
+                const refresh = () => { if (isCurrent()) void fetchData(); };
 
                 const channel = supabase
                     .channel('realtime-updates')
@@ -2055,13 +1562,14 @@ export const useSplittyStore = create<SplittyState>()(
                             table: 'expenses',
                         },
                         (payload: any) => {
+                            if (!isCurrent()) return;
                             const eventData = payload.new as any || payload.old as any;
                             console.log('🔔 Real-time Expense Event:', payload.eventType, eventData?.id);
 
                             if (payload.eventType === 'INSERT') {
                                 const newExp = payload.new as any;
                                 const currentSession = get().session;
-                                if (currentSession?.user && newExp.created_by !== currentSession.user.id && notificationsEnabled) {
+                                if (currentSession?.user && newExp.created_by !== currentSession.user.id && get().notificationsEnabled) {
                                     const payer = get().friends.find(f => f.id === newExp.payer_id);
                                     const payerName = newExp.payer_name || (newExp.payer_id === currentSession.user.id ? 'You' : (payer?.name || 'Someone'));
                                     notificationService.notifyNewExpense(payerName, newExp.description, newExp.amount.toString(), 'calculating...');
@@ -2093,7 +1601,7 @@ export const useSplittyStore = create<SplittyState>()(
                                 const newRow = payload.new as any;
                                 if (currentSession?.user) {
                                     set((state) => {
-                                        const mappedExpense = mapRowToExpense(newRow, state.friends, currentSession.user.id);
+                                        const mappedExpense = mapRowToExpense(newRow, state.friends, currentSession.user.id, state.groups);
                                     let updatedExpenses = [...state.expenses];
                                     
                                     const index = updatedExpenses.findIndex(e => e.id === mappedExpense.id);
@@ -2118,10 +1626,8 @@ export const useSplittyStore = create<SplittyState>()(
                             // 2. INSERTs from other users
                             if (payload.eventType === 'UPDATE' || (payload.eventType === 'INSERT' && !isMyChange)) {
                                 console.log('🔄 Debouncing fetchData due to expense event...');
-                                if (fetchDataTimeout) clearTimeout(fetchDataTimeout);
-                                fetchDataTimeout = setTimeout(() => {
-                                    fetchData();
-                                }, 1500); // 1.5s debounce to catch bulk updates
+                                if (refreshTimer) clearTimeout(refreshTimer);
+                                refreshTimer = setTimeout(refresh, 1500);
                             }
                         }
                     )
@@ -2133,6 +1639,7 @@ export const useSplittyStore = create<SplittyState>()(
                             table: 'friends',
                         },
                         (payload: any) => {
+                            if (!isCurrent()) return;
                             const eventData = payload.new as any || payload.old as any;
                             console.log('🔔 Real-time Friend change:', payload.eventType, eventData?.id);
 
@@ -2156,13 +1663,14 @@ export const useSplittyStore = create<SplittyState>()(
                                             f.id === updatedData.id ? {
                                                 ...f,
                                                 name: updatedData.name,
+                                                linkedUserId: updatedData.linked_user_id ?? undefined,
                                                 avatarUrl: updatedData.linked_user_id ? f.avatarUrl : updatedData.avatar_url
                                             } : f
                                         )
                                     }));
                                     // Skip fetchData for simple updates to avoid race conditions with UI
                                 } else if (payload.eventType === 'INSERT') {
-                                    fetchData();
+                                    refresh();
                                 }
                             }
                         }
@@ -2174,23 +1682,16 @@ export const useSplittyStore = create<SplittyState>()(
                             schema: 'public',
                             table: 'groups',
                         },
-                        (payload: any) => {
-                            // Re-fetch when archived_by changes so the group disappears
-                            // for the archiving user and stays for others
-                            console.log('🔔 Real-time Group update:', (payload.new as any)?.id);
-                            fetchData();
-                        }
+                        refresh
+                    )
+                    .on(
+                        'postgres_changes',
+                        { event: 'INSERT', schema: 'public', table: 'group_members' },
+                        refresh
                     )
                     .subscribe((status: string) => {
-                        console.log('📡 Real-time Subscription Status:', status);
-                        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-                            console.warn('⚠️ Real-time channel dropped, reconnecting in 3s...');
-                            supabase.removeChannel(channel);
-                            setTimeout(() => {
-                                get().fetchData();
-                                get().subscribeToChanges();
-                            }, 3000);
-                        }
+                        // Supabase retries the socket and rejoins this channel itself.
+                        if (status === 'SUBSCRIBED') refresh();
                     });
 
                 const activityChannel = supabase
@@ -2201,18 +1702,19 @@ export const useSplittyStore = create<SplittyState>()(
                             event: 'INSERT',
                             schema: 'public',
                             table: 'activity_logs',
-                            filter: `user_id=eq.${get().session?.user?.id}`
+                            filter: `user_id=eq.${userId}`
                         },
                         (payload: any) => {
-                            console.log('🔔 Real-time Activity Log:', payload.new);
-                            set((state) => ({
-                                activities: [payload.new as ActivityLog, ...state.activities]
-                            }));
+                            if (!isCurrent()) return;
+                            const activity = payload.new as ActivityLog;
+                            set(state => ({ activities: [activity, ...state.activities.filter(item => item.id !== activity.id)] }));
                         }
                     )
                     .subscribe();
 
                 return () => {
+                    closed = true;
+                    if (refreshTimer) clearTimeout(refreshTimer);
                     supabase.removeChannel(channel);
                     supabase.removeChannel(activityChannel);
                 };
@@ -2221,8 +1723,19 @@ export const useSplittyStore = create<SplittyState>()(
         {
             name: 'splitty-storage',
             storage: createJSONStorage(() => AsyncStorage),
+            merge: (persisted, current) => {
+                const cache = persisted as Partial<SplittyState> | undefined;
+                const signedInId = current.session?.user.id;
+                const matchingCache = Boolean(cache?.cachedAccountId && (!signedInId || signedInId === cache.cachedAccountId));
+                const merged = { ...current, ...cache, ...(matchingCache ? {} : emptyAccountData()) };
+                return {
+                    ...merged, ...resolveStyle(merged), session: current.session,
+                    cachedAccountId: signedInId ?? (matchingCache ? cache?.cachedAccountId ?? null : null),
+                    isRefreshing: current.isRefreshing,
+                };
+            },
             partialize: (state) => {
-                const { session, ...rest } = state;
+                const { session, isRefreshing, ...rest } = state;
                 return rest;
             },
         }

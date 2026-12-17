@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
+import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
@@ -9,11 +10,22 @@ if (!supabaseUrl || !supabaseAnonKey) {
     console.error('❌ Supabase environment variables are missing! Check your .env or Vercel settings.');
 }
 
-// Secure storage for cross-platform support
-// On mobile, we use expo-secure-store for encryption
-// On web, we fall back to localStorage (standard practice)
+// The iOS App Intent and Supabase client share the active session in Keychain.
+const iosSessionKey = 'splitty-supabase-session-v1';
+const sessionOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const isIOSSession = (key: string) => Platform.OS === 'ios' && key.endsWith('-auth-token');
 const secureStorage = {
     getItem: async (key: string) => {
+        if (isIOSSession(key)) {
+            const current = await SecureStore.getItemAsync(iosSessionKey, sessionOptions);
+            if (current) return current;
+            const legacy = await AsyncStorage.getItem(key);
+            if (legacy) {
+                await SecureStore.setItemAsync(iosSessionKey, legacy, sessionOptions);
+                await AsyncStorage.removeItem(key);
+            }
+            return legacy;
+        }
         if (Platform.OS === 'web') {
             try {
                 return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
@@ -31,6 +43,10 @@ const secureStorage = {
         }
     },
     setItem: async (key: string, value: string) => {
+        if (isIOSSession(key)) {
+            await SecureStore.setItemAsync(iosSessionKey, value, sessionOptions);
+            return;
+        }
         if (Platform.OS === 'web') {
             try {
                 if (typeof window !== 'undefined') window.localStorage.setItem(key, value);
@@ -45,6 +61,11 @@ const secureStorage = {
         }
     },
     removeItem: async (key: string) => {
+        if (isIOSSession(key)) {
+            await AsyncStorage.removeItem(key);
+            await SecureStore.deleteItemAsync(iosSessionKey, sessionOptions);
+            return;
+        }
         if (Platform.OS === 'web') {
             try {
                 if (typeof window !== 'undefined') window.localStorage.removeItem(key);
@@ -65,6 +86,7 @@ const createSupabaseClient = () => {
         return createClient(supabaseUrl, supabaseAnonKey, {
             auth: {
                 storage: secureStorage as any,
+                flowType: Platform.OS === 'web' ? 'implicit' : 'pkce',
                 autoRefreshToken: true,
                 persistSession: true,
                 detectSessionInUrl: Platform.OS === 'web',
@@ -108,7 +130,7 @@ const createSupabaseClient = () => {
         storage: {
             from: () => ({
                 upload: () => Promise.resolve({ data: null, error: null }),
-                getPublicUrl: () => ({ data: { publicUrl: '' } }),
+                createSignedUrl: () => Promise.resolve({ data: null, error: { message: 'Supabase config missing' } }),
             })
         }
     } as any;

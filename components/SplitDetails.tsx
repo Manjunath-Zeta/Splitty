@@ -141,7 +141,7 @@ export const SplitDetails = memo(({
 
                         {splitType === 'unequal' && (
                             <View style={styles.splitFeedback}>
-                                {Math.abs(remainingAmount) < 0.05 ? (
+                                {Math.abs(remainingAmount) < 1e-8 ? (
                                     <View style={styles.feedbackRow}>
                                         <Check size={16} color={colors.success} />
                                         <Text style={[styles.feedbackText, { color: colors.success }]}>Perfectly split!</Text>

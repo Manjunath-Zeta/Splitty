@@ -69,7 +69,6 @@ class NotificationService {
           })
         ).data;
         
-        console.log('Expo Push Token:', token);
         return token;
       } catch (e) {
         console.warn('Error getting expo push token', e);
